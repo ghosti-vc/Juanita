@@ -1,7 +1,7 @@
 {
   "id": "pelisjuanita",
   "name": "Pelisjuanita",
-  "version": "1.5.6",
+  "version": "1.6.3",
   "apiVersion": 9,
   "entry": "plugin.js",
   "description": "Películas y series de Pelisjuanita, con su catálogo y sus reproductores.",

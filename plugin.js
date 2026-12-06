@@ -7,6 +7,11 @@ const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
 const enc = encodeURIComponent;
 
+// Firma de la API: sha256(cert:paquete::semilla:minuto) + "." + minuto
+const CERT = "9381e4d77c1d42a3d02472331249bed8e76a8df6af7082214ea8fcfc30aa653d";
+const PKG = "com.pelisjuanita.app";
+let SEED = "pj_seed_ncuJEqlQ2784Z4hxGw0X";
+
 const CLAVE = "TuClaveSecretaSuperSeguraParaSer";
 const IV = "1234567890123456";
 
@@ -24,6 +29,9 @@ const gen = (s) =>
 
 const log = (t) => { try { kino.log(t); } catch (e) {} };
 const saneado = (r) => String(r).replace(/[^A-Za-z0-9._~-]/g, "-").slice(0, 128);
+
+const get = async (k) => { try { return await kino.storage.get(k); } catch (e) { return null; } };
+const set = async (k, v) => { try { await kino.storage.set(k, v); } catch (e) {} };
 
 function trocear(ref) {
   const s = String(ref);
@@ -61,45 +69,41 @@ function limpiar(h) {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER;
-
-async function crudo(url, hdrs) {
-  try {
-    const r = await kino.fetch(url, { headers: hdrs });
-    return { status: r.status, t: await cuerpo(r) };
-  } catch (e) {
-    return { status: 0, t: String((e && e.code) || e) };
-  }
+function token() {
+  const m = Math.floor(Date.now() / 60000);
+  const base = CERT + ":" + PKG + "::" + SEED + ":" + m;
+  return kino.crypto.hash("sha256", base) + "." + m;
 }
 
-async function diag() {
-  let id = "", tit = "pure luck";
+const urlDe = (path) =>
+  BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER + "&pj_token=" + enc(token());
+
+async function sembrar(forzar) {
+  const c = await get("seed");
+  if (!forzar && c) {
+    try {
+      const o = JSON.parse(c);
+      if (o && o.v && Date.now() - o.t < 600000) { SEED = o.v; return; }
+    } catch (e) {}
+  }
   try {
-    const j = await soloFetch("buscar.php?q=pure+luck&pagina=1");
-    const it = (j.datos || [])[0] || {};
-    id = String(it.id || "");
-    tit = String(it.titulo || tit);
+    const r = await kino.fetch(BASE + "version.php", { headers: { "User-Agent": UA } });
+    const j = JSON.parse(await cuerpo(r));
+    if (j && j.sec_seed) {
+      SEED = String(j.sec_seed);
+      await set("seed", JSON.stringify({ v: SEED, t: Date.now() }));
+    }
   } catch (e) {}
-  log("diag id=" + id);
-
-  const urls = [
-    "buscar.php?id=" + enc(id) + "&app_version=" + VER,
-    "buscar.php?q=" + enc(tit) + "&servidores=1&app_version=" + VER,
-  ];
-  ["detalle", "movie", "pelicula", "ver", "ficha", "titulo", "info", "play", "repro", "servidores", "links", "data"].forEach((n) => {
-    urls.push(n + ".php?slug=pure-luck&app_version=" + VER);
-  });
-
-  for (const u of urls) {
-    const r = await crudo(BASE + u, { "User-Agent": UA });
-    log("diag " + u.split("?")[0] + "=" + r.status + " len=" + r.t.length + " srv=" + (/servidor/i.test(r.t) ? 1 : 0));
-  }
 }
 
-async function soloFetch(path) {
+async function soloFetch(path, reintento = true) {
   const r = await kino.fetch(urlDe(path), { headers: cabeceras() });
   const t = await cuerpo(r);
   const corto = path.split("?")[0];
+  if (r.status === 403 && reintento && /no autorizado/i.test(t)) {
+    await sembrar(true);
+    return soloFetch(path, false);
+  }
   if (r.status !== 200) {
     log("api " + corto + "=" + r.status + " " + t.slice(0, 60).replace(/\s+/g, " "));
     throw kino.error("unavailable", "http " + r.status);
@@ -110,7 +114,6 @@ async function soloFetch(path) {
 }
 
 async function api(path, marca) {
-  const corto = path.split("?")[0];
   try { return await soloFetch(path); } catch (e) {
     if (e && e.code !== "blocked" && e.code !== "unavailable") throw e;
   }
@@ -119,13 +122,11 @@ async function api(path, marca) {
   let pg = await kino.browser.page(url, { waitFor: w, timeoutMs: 14000 });
   let t = limpiar(pg.html);
   if (CF.test(t)) {
-    log("page cf, reintento " + corto);
     pg = await kino.browser.page(url, { waitFor: w, timeoutMs: 18000 });
     t = limpiar(pg.html);
   }
   const a = t.search(/[{\[]/);
   const b = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
-  log("page " + corto + " len=" + t.length + " json=" + (a >= 0 && b > a ? 1 : 0));
   if (a < 0 || b < a) throw kino.error("unavailable", "respuesta sin json");
   const j = JSON.parse(t.slice(a, b + 1));
   if (j && j.error) throw kino.error("unavailable", String(j.message || "error"));
@@ -173,87 +174,43 @@ function item(x) {
   };
 }
 
-async function buscar(path) {
-  const j = await api(path, "datos");
-  return (j.datos || []).map(item).filter(Boolean);
-}
-
-async function fichaPorSlug(slug) {
-  const variantes = [String(slug).replace(/-/g, " "), String(slug)];
-  for (const v of variantes) {
-    try {
-      const j = await soloFetch("buscar.php?q=" + enc(v) + "&pagina=1");
-      const d = j.datos;
-      const arr = Array.isArray(d) ? d : d ? [d] : [];
-      if (!arr.length) continue;
-      const x = arr.find((o) => o && o.slug === slug) || arr[0];
-      if (x) return x;
-    } catch (e) {}
-  }
-  return null;
-}
-
 export async function home() {
-  log("home v1.1.9");
-
-  let pool = [];
-  try {
-    const j = await soloFetch("home.php");
-    for (const s of j.sections || []) {
-      (s.data || []).forEach((x) => { const i = item(x); if (i) pool.push(i); });
-    }
-    log("home secciones=" + pool.length);
-  } catch (e) {
-    log("home.php fallo " + ((e && e.code) || e));
+  await sembrar(false);
+  const j = await soloFetch("home.php");
+  const rows = [];
+  for (const s of j.sections || []) {
+    const its = (s.data || []).map(item).filter(Boolean).slice(0, 30);
+    if (its.length) rows.push({ id: "r" + rows.length, title: s.categoria || "Destacados", genre: its[0].kind === "series" ? "series" : "peliculas", items: its });
+    if (rows.length >= 20) break;
   }
-
-  if (!pool.length) {
-    const semillas = ["a", "e", "o", "la", "el", "de"];
-    for (const s of semillas) {
-      try {
-        const l = await buscar("buscar.php?q=" + enc(s) + "&pagina=1");
-        l.forEach((i) => pool.push(i));
-      } catch (e) {}
-      if (pool.length > 240) break;
-    }
-    const visto = new Set();
-    pool = pool.filter((i) => (visto.has(i.ref) ? false : (visto.add(i.ref), true)));
-    log("home semillas=" + pool.length);
-  }
-
-  if (!pool.length) throw kino.error("unavailable", "sin catálogo", {
+  log("home filas=" + rows.length);
+  if (!rows.length) throw kino.error("unavailable", "sin catálogo", {
     userMessage: "Pelisjuanita no devolvió catálogo; vuelve a intentarlo en un momento.",
   });
-
-  const pelis = pool.filter((i) => i.kind === "movie").slice(0, 30);
-  const series = pool.filter((i) => i.kind === "series").slice(0, 30);
-  const rows = [];
-  if (pelis.length) rows.push({ id: "r-pelis", title: "Películas", genre: "peliculas", items: pelis });
-  if (series.length) rows.push({ id: "r-series", title: "Series", genre: "series", items: series });
-  log("home filas=" + rows.length);
   return rows;
 }
 
 export async function search(query) {
   const q = String((query && query.q) || (typeof query === "string" ? query : "") || "").trim();
   if (!q) return [];
-  log("buscar " + q);
-  const its = await buscar("buscar.php?q=" + enc(q) + "&pagina=1");
+  await sembrar(false);
+  const j = await api("buscar.php?q=" + enc(q) + "&pagina=1", "datos");
+  const its = (j.datos || []).map(item).filter(Boolean).slice(0, 100);
   log("buscar n=" + its.length);
-  return its.slice(0, 100);
+  return its;
 }
 
 export async function episodes(ref) {
   const p = trocear(ref);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
-  log("eps " + p.id + " t=" + (p.temp || 1));
+  await sembrar(false);
   const j = await api("series.php?slug=" + enc(p.id), "temporadas");
   const d = j.episodio || j.datos || j.serie || j;
   const temps = Math.max(1, parseInt(d.temporadas ?? d.temp ?? "1", 10) || 1);
   const t = Math.min(Math.max(1, Number(p.temp) || 1), Math.min(temps, 60));
   const e = await api("series.php?slug=" + enc(p.id) + "&t=" + t, "episodios");
   const eps = Array.isArray(e.episodios) ? e.episodios : Array.isArray(e.datos) ? e.datos : [];
-  log("eps n=" + eps.length + " temp=" + temps);
+  log("eps n=" + eps.length + " t=" + t);
 
   return {
     series: {
@@ -261,7 +218,7 @@ export async function episodes(ref) {
       overview: d.sinopsis,
       poster: img(d.img_frente),
       backdrop: img(d.img_fondo || d.img_frente),
-      year: (d["año"] || "").slice(0, 4) || undefined,
+      year: (d.fecha_estreno || d["año"] || "").slice(0, 4) || undefined,
       rating: Number(d.votos) || undefined,
       genres: gen(d.genero),
     },
@@ -298,32 +255,18 @@ function armar(url, headers, dur, srv) {
 export async function resolve(ref) {
   const p = trocear(ref);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
-  log("resolve " + p.tipo + " " + p.id);
-  await diag();
+  await sembrar(false);
 
   let datos = null, lista = [];
-
-  if (p.tipo === "p") {
-    const f = await fichaPorSlug(p.id);
-    if (f) {
-      datos = f;
-      lista = descifrar(f.servidores);
-      log("por ficha srv=" + lista.length);
-    }
+  if (p.tipo === "e") {
+    const j = await api("series.php?slug=" + enc(p.id) + "&t=" + p.temp + "&e=" + p.ep, "servidores");
+    datos = j;
+    lista = descifrar(j && j.servidores);
+  } else {
+    const j = await api("movies.php?slug=" + enc(p.id), "servidores");
+    datos = j && (j.datos || j);
+    lista = descifrar(datos && datos.servidores);
   }
-
-  if (!lista.length) {
-    if (p.tipo === "e") {
-      const j = await api("series.php?slug=" + enc(p.id) + "&t=" + p.temp + "&e=" + p.ep, "servidores");
-      datos = j;
-      lista = descifrar(j && j.servidores);
-    } else {
-      const j = await api("movies.php?slug=" + enc(p.id), "servidores");
-      datos = j && (j.datos || j);
-      lista = descifrar(datos && datos.servidores);
-    }
-  }
-
   log("srv=" + lista.length);
   if (!lista.length) throw kino.error("unavailable", "sin servidores", {
     userMessage: "Este título no tiene servidores disponibles ahora mismo.",

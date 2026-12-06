@@ -2,7 +2,7 @@ const BASE = "https://pelisjuanita.com/tv/app/";
 const SITIO = "https://pelisjuanita.com/";
 const IMG = "https://image.tmdb.org/t/p/w500";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/AP1A) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0 Mobile Safari/537.36";
-const VER = "6";
+const VER = "9";
 const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
 const enc = encodeURIComponent;
@@ -73,13 +73,15 @@ async function crudo(url, hdrs, post) {
 }
 
 async function diag() {
-  const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
   const r1 = await crudo(BASE + "version.php", { "User-Agent": UA, Accept: "application/json" });
-  log("diag version=" + r1.status + " " + r1.t.slice(0, 90).replace(/\s+/g, " "));
-  const r2 = await crudo(b, { Referer: SITIO + "tv/app/", "User-Agent": UA, "X-Requested-With": "XMLHttpRequest" });
-  log("diag xhr=" + r2.status + " " + r2.t.slice(0, 50).replace(/\s+/g, " "));
-  const r3 = await crudo(BASE + "movies.php", { Referer: SITIO + "tv/app/", "User-Agent": UA }, "orden=recientes&pagina=1&app_version=" + VER);
-  log("diag post=" + r3.status + " " + r3.t.slice(0, 50).replace(/\s+/g, " "));
+  log("diag version=" + r1.status + " " + r1.t.slice(0, 320).replace(/\s+/g, " "));
+  const b = BASE + "movies.php?orden=recientes&pagina=1";
+  for (const v of ["9", "8"]) {
+    const r = await crudo(b + "&app_version=" + v, { Referer: SITIO + "tv/app/", "User-Agent": UA });
+    log("diag v" + v + "=" + r.status + " " + r.t.slice(0, 45).replace(/\s+/g, " "));
+  }
+  const r4 = await crudo(b + "&app_version=9", { Referer: SITIO + "tv/app/", "User-Agent": UA, "X-App-Version": "9" });
+  log("diag head=" + r4.status + " " + r4.t.slice(0, 45).replace(/\s+/g, " "));
 }
 
 async function soloFetch(path) {
@@ -101,18 +103,21 @@ async function api(path, marca) {
     if (e && e.code !== "blocked" && e.code !== "unavailable") throw e;
   }
   const url = urlDe(path);
-  let pg = await kino.browser.page(url, { waitFor: marca, timeoutMs: 14000 });
+  const w = marca + "|error";
+  let pg = await kino.browser.page(url, { waitFor: w, timeoutMs: 14000 });
   let t = limpiar(pg.html);
   if (CF.test(t)) {
     log("page cf, reintento " + corto);
-    pg = await kino.browser.page(url, { waitFor: marca, timeoutMs: 18000 });
+    pg = await kino.browser.page(url, { waitFor: w, timeoutMs: 18000 });
     t = limpiar(pg.html);
   }
   const a = t.search(/[{\[]/);
   const b = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
   log("page " + corto + " len=" + t.length + " json=" + (a >= 0 && b > a ? 1 : 0));
   if (a < 0 || b < a) throw kino.error("unavailable", "respuesta sin json");
-  return JSON.parse(t.slice(a, b + 1));
+  const j = JSON.parse(t.slice(a, b + 1));
+  if (j && j.error) throw kino.error("unavailable", String(j.message || "error"));
+  return j;
 }
 
 function descifrar(v) {
@@ -161,7 +166,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.0.5");
+  log("home v1.0.6");
   await diag();
 
   let pool = [];

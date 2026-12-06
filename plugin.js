@@ -73,16 +73,16 @@ async function crudo(url, hdrs) {
 }
 
 async function diag() {
+  const q = "movies.php?orden=recientes&pagina=1&app_version=" + VER;
   const casos = [
-    ["G index", SITIO + "tv/app/index.html", { "User-Agent": UA }],
-    ["H movie-page", SITIO + "movies/pure-luck", { "User-Agent": UA }],
-    ["I root", SITIO, { "User-Agent": UA }],
-    ["J params", BASE + "movies.php?orden=recientes&pagina=1&r=r1&s=1&app_version=" + VER, { "User-Agent": UA }],
-    ["K xrw", BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER, { "User-Agent": UA, "X-Requested-With": "com.pelisjuanita.app" }],
+    ["M full-online", "https://full-online.xyz/tv/app/" + q, { "User-Agent": UA }],
+    ["N full-home", "https://full-online.xyz/tv/app/home.php?app_version=" + VER, { "User-Agent": UA }],
+    ["O www", "https://www.pelisjuanita.com/tv/app/" + q, { "User-Agent": UA }],
+    ["P buscar-ctrl", BASE + "buscar.php?q=a&pagina=1&app_version=" + VER, { "User-Agent": UA }],
   ];
   for (const c of casos) {
     const r = await crudo(c[1], c[2]);
-    log("diag " + c[0] + "=" + r.status + " len=" + r.t.length + " " + r.t.slice(0, 50).replace(/\s+/g, " "));
+    log("diag " + c[0] + "=" + r.status + " len=" + r.t.length + " " + r.t.slice(0, 45).replace(/\s+/g, " "));
   }
 }
 
@@ -168,7 +168,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.1.2");
+  log("home v1.1.3");
   await diag();
 
   let pool = [];

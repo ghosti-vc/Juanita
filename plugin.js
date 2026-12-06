@@ -25,6 +25,16 @@ const GEN = {
 
 function log(m) { try { kino.log(m); } catch (x) {} }
 
+// El cuerpo de kino.fetch es una función en este Kino; se lee siempre así.
+async function cuerpo(r) {
+  if (!r) return "";
+  try {
+    if (typeof r.text === "function") return String(await r.text());
+    if (typeof r.text === "string") return r.text;
+  } catch (e) {}
+  return "";
+}
+
 const TTL = 600000;
 async function cacheGet(k) {
   try { const r = await kino.storage.get(k); if (r && r.v && Date.now() - r.t < TTL) return r.v; } catch (e) {}
@@ -38,9 +48,10 @@ async function refrescar(forzar) {
     const r = await kino.fetch(BASE + "version.php?app_version=" + VER, {
       headers: { "User-Agent": UA, "Accept": "application/json" },
     });
-    if (r && r.ok && r.text) {
-      const j = JSON.parse(r.text);
-      if (j && j.sec_seed) { SEED = String(j.sec_seed); seedT = Date.now(); log("semilla nueva"); }
+    if (r && r.ok) {
+      const t = await cuerpo(r);
+      const j = JSON.parse(t);
+      if (j && j.sec_seed) { SEED = String(j.sec_seed); seedT = Date.now(); log("semilla " + SEED); }
     }
   } catch (e) { log("semilla fallo " + ((e && e.code) || e)); }
   return SEED;
@@ -71,9 +82,11 @@ async function api(path) {
         headers: { "User-Agent": UA, "Accept": "application/json", "Referer": SITIO },
       });
     } catch (e) { ultimo = e; continue; }
-    if (r && r.ok && r.text) {
+
+    const t = await cuerpo(r);
+    if (r && r.ok && t) {
       let j = null;
-      try { j = JSON.parse(r.text); } catch (e) { ultimo = kino.error("unavailable", "json"); continue; }
+      try { j = JSON.parse(t); } catch (e) { ultimo = kino.error("unavailable", "json"); continue; }
       if (j && j.error) { ultimo = kino.error("unavailable", String(j.message || "error")); continue; }
       await cacheSet(clave, j);
       return j;
@@ -187,7 +200,9 @@ export async function search(query) {
   const q = String((query && query.q) || (typeof query === "string" ? query : "") || "").trim();
   if (!q) return [];
   const j = await api("buscar.php?q=" + enc(q));
-  const items = toArr(j).map((x) => item(x, String(pick(x, "tipo", "type") || "").toLowerCase().indexOf("serie") >= 0 ? "series" : "peliculas")).filter(Boolean);
+  const items = toArr(j).map((x) =>
+    item(x, String(pick(x, "tipo", "type") || "").toLowerCase().indexOf("serie") >= 0 ? "series" : "peliculas")
+  ).filter(Boolean);
   log("buscar " + q + " n=" + items.length);
   return items.slice(0, 100);
 }
@@ -298,7 +313,7 @@ async function manifiestoOk(url, headers) {
   try {
     const r = await kino.fetch(url, { headers });
     if (!r || !r.ok) { log("manifiesto " + (r && r.status)); return null; }
-    const txt = await r.text();
+    const txt = await cuerpo(r);
     if (!txt || txt.indexOf("#EXTM3U") < 0) { log("manifiesto no hls"); return null; }
     return txt;
   } catch (e) { log("manifiesto err " + ((e && e.code) || e)); return null; }

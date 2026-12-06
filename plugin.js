@@ -205,11 +205,22 @@ export async function search(query) {
   return its;
 }
 
+function tituloDe(slug) {
+  return String(slug).replace(/-/g, " ").replace(/\s+\d{4}$/, "").trim();
+}
+
+async function buscarSlug(slug) {
+  let j = await api("buscar.php?q=" + enc(tituloDe(slug)) + "&pagina=1");
+  if (!(j.datos || []).length) {
+    j = await api("buscar.php?q=" + enc(String(slug).replace(/-/g, " ")) + "&pagina=1");
+  }
+  return j.datos || [];
+}
+
 export async function details(ref) {
   const p = trocear(ref);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
-  const j = await api("buscar.php?q=" + enc(String(p.id).replace(/-/g, " ")) + "&pagina=1");
-  const lista = j.datos || [];
+  const lista = await buscarSlug(p.id);
   const o = lista.filter((x) => String(x.slug || x.id || "") === p.id)[0] || lista[0];
   if (!o) throw kino.error("not_found", "sin ficha");
 
@@ -388,28 +399,22 @@ async function capturar(u) {
 
 async function servidoresDeEpisodio(p) {
   const t = p.temp || "1";
-  const n = Number(p.ep);
-  const eps = await listaCaps(p.id, t);
-  const cap = eps.filter((x) => Number(x.enum || x.e) === n)[0] || eps[n - 1] || null;
+  const j = await api("series.php?slug=" + enc(p.id) + "&t=" + t + "&e=" + p.ep);
+  const d = j.episodio || j.datos || j;
+  let lista = descifrar(j.servidores);
+  if (!lista.length) lista = descifrar(d && d.servidores);
+  log("ep srv=" + lista.length);
 
-  if (eps.length) log("eps0 keys=" + Object.keys(eps[0] || {}).join(","));
-  if (cap) {
-    log("cap keys=" + Object.keys(cap).join(","));
-    const lista = descifrar(cap.servidores);
-    if (lista.length) return { datos: cap, lista };
+  if (!lista.length) {
+    const eps = await listaCaps(p.id, t);
+    const cap = eps.filter((x) => Number(x.enum || x.e) === Number(p.ep))[0] || eps[Number(p.ep) - 1] || null;
+    if (cap) {
+      lista = descifrar(cap.servidores);
+      log("ep srv2=" + lista.length);
+      if (lista.length) return { datos: cap, lista };
+    }
   }
-
-  const nombres = ["e", "ep", "episodio", "cap", "n"];
-  for (let i = 0; i < nombres.length; i++) {
-    try {
-      const j = await api("series.php?slug=" + enc(p.id) + "&t=" + t + "&" + nombres[i] + "=" + p.ep);
-      const d = j.episodio || j.datos || j;
-      const lista = descifrar(d && d.servidores);
-      log("var " + nombres[i] + " srv=" + lista.length + " top=" + Object.keys(j || {}).join(","));
-      if (lista.length) return { datos: d, lista };
-    } catch (e) { log("var " + nombres[i] + " fallo " + ((e && e.code) || e)); }
-  }
-  return { datos: cap, lista: [] };
+  return { datos: d, lista };
 }
 
 export async function resolve(ref) {

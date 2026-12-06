@@ -145,21 +145,28 @@ async function buscar(path) {
 }
 
 async function fichaPorSlug(slug) {
-  try {
-    const j = await soloFetch("buscar.php?q=" + enc(slug) + "&pagina=1");
-    const d = j.datos;
-    const arr = Array.isArray(d) ? d : d ? [d] : [];
-    const x = arr.find((o) => o && o.slug === slug) || arr[0];
-    if (x) log("campos=" + Object.keys(x).join(",").slice(0, 200) + " srv=" + (x.servidores ? 1 : 0));
-    if (x && x.servidores) return x;
-  } catch (e) {
-    log("ficha fallo " + ((e && e.code) || e));
+  const variantes = [String(slug).replace(/-/g, " "), String(slug)];
+  for (const v of variantes) {
+    try {
+      const j = await soloFetch("buscar.php?q=" + enc(v) + "&pagina=1");
+      const d = j.datos;
+      const arr = Array.isArray(d) ? d : d ? [d] : [];
+      log("ficha q=" + v + " n=" + arr.length);
+      if (!arr.length) continue;
+      const x = arr.find((o) => o && o.slug === slug) || arr[0];
+      if (!x) continue;
+      log("campos=" + Object.keys(x).join(",").slice(0, 200) + " srv=" + (x.servidores ? 1 : 0));
+      log("ejemplo=" + JSON.stringify(x).slice(0, 300));
+      if (x.servidores) return x;
+    } catch (e) {
+      log("ficha fallo " + ((e && e.code) || e));
+    }
   }
   return null;
 }
 
 export async function home() {
-  log("home v1.1.6");
+  log("home v1.1.7");
 
   let pool = [];
   try {

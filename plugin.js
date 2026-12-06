@@ -75,24 +75,11 @@ async function crudo(url, hdrs, post) {
 async function diag() {
   const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
   const r1 = await crudo(BASE + "version.php", { "User-Agent": UA, Accept: "application/json" });
-  log("diag G version=" + r1.status + " " + r1.t.slice(0, 90).replace(/\s+/g, " "));
-
-  const casos = [
-    ["H xhr", b, { Referer: SITIO + "tv/app/", "User-Agent": UA, "X-Requested-With": "XMLHttpRequest" }],
-    ["I origin", b, { Referer: SITIO + "tv/", Origin: "https://pelisjuanita.com", "User-Agent": UA }],
-    ["J wv", b, { Referer: SITIO + "tv/app/", "User-Agent": UA.replace("Mobile Safari/537.36", "Mobile Safari/537.36; wv)") }],
-    ["L sec", b, {
-      Referer: SITIO + "tv/app/", "User-Agent": UA,
-      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
-    }],
-  ];
-  for (const c of casos) {
-    const r = await crudo(c[1], c[2]);
-    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 55).replace(/\s+/g, " "));
-  }
-
-  const rp = await crudo(BASE + "movies.php", { Referer: SITIO + "tv/app/", "User-Agent": UA }, "orden=recientes&pagina=1&app_version=" + VER);
-  log("diag K post=" + rp.status + " " + rp.t.slice(0, 55).replace(/\s+/g, " "));
+  log("diag version=" + r1.status + " " + r1.t.slice(0, 90).replace(/\s+/g, " "));
+  const r2 = await crudo(b, { Referer: SITIO + "tv/app/", "User-Agent": UA, "X-Requested-With": "XMLHttpRequest" });
+  log("diag xhr=" + r2.status + " " + r2.t.slice(0, 50).replace(/\s+/g, " "));
+  const r3 = await crudo(BASE + "movies.php", { Referer: SITIO + "tv/app/", "User-Agent": UA }, "orden=recientes&pagina=1&app_version=" + VER);
+  log("diag post=" + r3.status + " " + r3.t.slice(0, 50).replace(/\s+/g, " "));
 }
 
 async function soloFetch(path) {
@@ -100,7 +87,7 @@ async function soloFetch(path) {
   const t = await cuerpo(r);
   const corto = path.split("?")[0];
   if (r.status !== 200) {
-    log("api " + corto + "=" + r.status + " " + t.slice(0, 70).replace(/\s+/g, " "));
+    log("api " + corto + "=" + r.status + " " + t.slice(0, 60).replace(/\s+/g, " "));
     throw kino.error("unavailable", "http " + r.status);
   }
   if (CF.test(t)) { log("api " + corto + " cf"); throw kino.error("blocked", "cf"); }
@@ -168,48 +155,50 @@ function item(x) {
   };
 }
 
-async function fila(titulo, path, genero) {
-  try {
-    const j = await soloFetch(path);
-    const its = (j.datos || j.items || []).map(item).filter(Boolean).slice(0, 30);
-    log("fila " + titulo + " n=" + its.length);
-    return its.length ? { id: "r-" + saneado(titulo), title: titulo, genre: genero, items: its } : null;
-  } catch (e) {
-    log("fila " + titulo + " fallo " + ((e && e.code) || e));
-    return null;
-  }
+async function buscar(path) {
+  const j = await api(path, "datos");
+  return (j.datos || []).map(item).filter(Boolean);
 }
 
 export async function home() {
-  log("home inicio");
+  log("home v1.0.5");
   await diag();
 
-  const rows = [];
+  let pool = [];
   try {
     const j = await soloFetch("home.php");
     for (const s of j.sections || []) {
-      const its = (s.data || []).map(item).filter(Boolean).slice(0, 30);
-      if (its.length) rows.push({ id: "r" + rows.length, title: s.categoria || "Destacados", genre: its[0].kind === "series" ? "series" : "peliculas", items: its });
-      if (rows.length >= 20) break;
+      (s.data || []).forEach((x) => { const i = item(x); if (i) pool.push(i); });
     }
-    log("home secciones=" + rows.length);
+    log("home secciones=" + pool.length);
   } catch (e) {
     log("home.php fallo " + ((e && e.code) || e));
   }
 
-  if (!rows.length) {
-    const lote = await Promise.all([
-      fila("Recientes", "movies.php?orden=recientes&pagina=1", "peliculas"),
-      fila("Populares", "movies.php?orden=populares&pagina=1", "peliculas"),
-      fila("Series", "series.php?orden=recientes&pagina=1", "series"),
-    ]);
-    lote.forEach((f) => { if (f) rows.push(f); });
+  if (!pool.length) {
+    const semillas = ["a", "e", "o", "la", "el", "de"];
+    for (const s of semillas) {
+      try {
+        const l = await buscar("buscar.php?q=" + enc(s) + "&pagina=1");
+        l.forEach((i) => pool.push(i));
+      } catch (e) {}
+      if (pool.length > 240) break;
+    }
+    const visto = new Set();
+    pool = pool.filter((i) => (visto.has(i.ref) ? false : (visto.add(i.ref), true)));
+    log("home semillas=" + pool.length);
   }
 
-  log("home filas=" + rows.length);
-  if (!rows.length) throw kino.error("unavailable", "sin catálogo", {
+  if (!pool.length) throw kino.error("unavailable", "sin catálogo", {
     userMessage: "Pelisjuanita no devolvió catálogo; vuelve a intentarlo en un momento.",
   });
+
+  const pelis = pool.filter((i) => i.kind === "movie").slice(0, 30);
+  const series = pool.filter((i) => i.kind === "series").slice(0, 30);
+  const rows = [];
+  if (pelis.length) rows.push({ id: "r-pelis", title: "Películas", genre: "peliculas", items: pelis });
+  if (series.length) rows.push({ id: "r-series", title: "Series", genre: "series", items: series });
+  log("home filas=" + rows.length);
   return rows;
 }
 
@@ -217,10 +206,9 @@ export async function search(query) {
   const q = String((query && query.q) || (typeof query === "string" ? query : "") || "").trim();
   if (!q) return [];
   log("buscar " + q);
-  const j = await api("buscar.php?q=" + enc(q) + "&pagina=1", "datos");
-  const its = (j.datos || []).map(item).filter(Boolean).slice(0, 100);
+  const its = await buscar("buscar.php?q=" + enc(q) + "&pagina=1");
   log("buscar n=" + its.length);
-  return its;
+  return its.slice(0, 100);
 }
 
 export async function episodes(ref) {
@@ -312,7 +300,7 @@ export async function resolve(ref) {
     try {
       log("captura " + nombre(lista[i], i));
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
-      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(?|$)/i.test(String(x.url || "")));
+      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(\?|$)/i.test(String(x.url || "")));
       if (m && m.url) return armar(m.url, m.headers || { "User-Agent": UA }, dur, nombre(lista[i], i));
       log("captura sin media");
     } catch (e) {

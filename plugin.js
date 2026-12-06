@@ -63,9 +63,9 @@ function limpiar(h) {
 
 const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER;
 
-async function crudo(url, hdrs) {
+async function crudo(url, hdrs, post) {
   try {
-    const r = await kino.fetch(url, { headers: hdrs });
+    const r = await kino.fetch(url, post ? { method: "POST", headers: hdrs, body: post } : { headers: hdrs });
     return { status: r.status, t: await cuerpo(r) };
   } catch (e) {
     return { status: 0, t: String((e && e.code) || e) };
@@ -73,19 +73,26 @@ async function crudo(url, hdrs) {
 }
 
 async function diag() {
-  const b = BASE + "movies.php?orden=recientes&pagina=1";
+  const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
+  const r1 = await crudo(BASE + "version.php", { "User-Agent": UA, Accept: "application/json" });
+  log("diag G version=" + r1.status + " " + r1.t.slice(0, 90).replace(/\s+/g, " "));
+
   const casos = [
-    ["A ref-app", b + "&app_version=" + VER, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
-    ["B ref-html", b + "&app_version=" + VER, { Referer: SITIO + "tv/app/index.html", "User-Agent": UA }],
-    ["C localhost", b + "&app_version=" + VER, { Referer: "https://localhost/", Origin: "https://localhost", "User-Agent": UA }],
-    ["D ver999", b + "&app_version=999", { Referer: SITIO + "tv/app/", "User-Agent": UA }],
-    ["E sin-ver", b, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
-    ["F home", BASE + "home.php?app_version=" + VER, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
+    ["H xhr", b, { Referer: SITIO + "tv/app/", "User-Agent": UA, "X-Requested-With": "XMLHttpRequest" }],
+    ["I origin", b, { Referer: SITIO + "tv/", Origin: "https://pelisjuanita.com", "User-Agent": UA }],
+    ["J wv", b, { Referer: SITIO + "tv/app/", "User-Agent": UA.replace("Mobile Safari/537.36", "Mobile Safari/537.36; wv)") }],
+    ["L sec", b, {
+      Referer: SITIO + "tv/app/", "User-Agent": UA,
+      "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+    }],
   ];
   for (const c of casos) {
     const r = await crudo(c[1], c[2]);
     log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 55).replace(/\s+/g, " "));
   }
+
+  const rp = await crudo(BASE + "movies.php", { Referer: SITIO + "tv/app/", "User-Agent": UA }, "orden=recientes&pagina=1&app_version=" + VER);
+  log("diag K post=" + rp.status + " " + rp.t.slice(0, 55).replace(/\s+/g, " "));
 }
 
 async function soloFetch(path) {
@@ -305,7 +312,7 @@ export async function resolve(ref) {
     try {
       log("captura " + nombre(lista[i], i));
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
-      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(\?|$)/i.test(String(x.url || "")));
+      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(?|$)/i.test(String(x.url || "")));
       if (m && m.url) return armar(m.url, m.headers || { "User-Agent": UA }, dur, nombre(lista[i], i));
       log("captura sin media");
     } catch (e) {

@@ -2,6 +2,7 @@ const BASE = "https://pelisjuanita.com/tv/app/";
 const SITIO = "https://pelisjuanita.com/";
 const IMG = "https://image.tmdb.org/t/p/w500";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36";
+const UAWV = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/121.0.0.0 Mobile Safari/537.36";
 const VER = "9";
 const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
@@ -66,39 +67,26 @@ const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "ap
 async function crudo(url, hdrs) {
   try {
     const r = await kino.fetch(url, { headers: hdrs });
-    let hs = "";
-    try { hs = JSON.stringify(r.headers || {}); } catch (e) {}
-    return { status: r.status, t: await cuerpo(r), h: hs };
+    return { status: r.status, t: await cuerpo(r) };
   } catch (e) {
-    return { status: 0, t: String((e && e.code) || e), h: "" };
+    return { status: 0, t: String((e && e.code) || e) };
   }
 }
 
-function cookiesDe(h) {
-  const out = [];
-  String(h || "").split(",").forEach((trozo) => {
-    const i = trozo.indexOf("set-cookie");
-    if (i < 0) return;
-    const j = trozo.indexOf(":", i);
-    if (j < 0) return;
-    const v = trozo.slice(j + 1).replace(/"/g, "").trim();
-    if (v) out.push(v.split(";")[0].trim());
-  });
-  return out;
-}
-
 async function diag() {
-  const v = await crudo(BASE + "version.php", { "User-Agent": UA });
-  log("diag ver=" + v.status + " h=" + v.h.slice(0, 500));
-  const ck = cookiesDe(v.h);
-  log("diag cookies=" + ck.length + " " + ck.join(" | ").slice(0, 160));
-
   const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
-  const c1 = await crudo(b, { "User-Agent": UA });
-  log("diag sin-cookie=" + c1.status);
-  if (ck.length) {
-    const c2 = await crudo(b, { "User-Agent": UA, Cookie: ck.join("; ") });
-    log("diag con-cookie=" + c2.status + " " + c2.t.slice(0, 40).replace(/\s+/g, " "));
+  const local = "https://localhost/";
+  const casos = [
+    ["A local-full", b, {
+      "User-Agent": UAWV, Referer: local, Origin: "https://localhost",
+      "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
+    }],
+    ["B local-origin", b, { "User-Agent": UA, Origin: "https://localhost" }],
+    ["C cross-site", b, { "User-Agent": UA, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }],
+  ];
+  for (const c of casos) {
+    const r = await crudo(c[1], c[2]);
+    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 40).replace(/\s+/g, " "));
   }
 }
 
@@ -184,7 +172,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.1.0");
+  log("home v1.1.1");
   await diag();
 
   let pool = [];

@@ -241,6 +241,28 @@ export async function episodes(ref) {
   };
 }
 
+function limpias(h) {
+  const out = {};
+  const quita = [];
+  Object.keys(h || {}).forEach((k) => {
+    if (/^(access-control-|sec-|host$|connection$|content-length$|content-type$|accept-encoding$|upgrade-insecure|origin-agent|x-requested)/i.test(k)) quita.push(k);
+    else out[k] = h[k];
+  });
+  if (quita.length) log("cabeceras quitadas " + quita.join(","));
+  return out;
+}
+
+async function funciona(url, hdrs) {
+  try {
+    const r = await kino.fetch(url, { headers: Object.assign({}, hdrs, { Range: "bytes=0-2047" }) });
+    log("prueba " + (String(url).split("/")[2] || "") + "=" + r.status);
+    return r.status >= 200 && r.status < 400;
+  } catch (e) {
+    log("prueba fallo " + ((e && e.code) || e));
+    return true;
+  }
+}
+
 function armar(url, headers, dur, srv) {
   const stream = { url, headers, label: srv };
   if (/\.m3u8(\?|$)/i.test(url)) stream.mime = HLS;
@@ -282,7 +304,10 @@ export async function resolve(ref) {
   }
 
   let ultimo = null;
-  for (let i = 0; i < Math.min(lista.length, 4); i++) {
+  let respaldo = null;
+  const t0 = Date.now();
+  for (let i = 0; i < Math.min(lista.length, 6); i++) {
+    if (Date.now() - t0 > 45000) break;
     const u = String(lista[i].url || lista[i].link || "");
     if (!u) continue;
     const host = u.split("/")[2] || "";
@@ -291,9 +316,13 @@ export async function resolve(ref) {
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
       const m = (pg.media || [])[0];
       if (m && m.url) {
-        const hdrs = Object.assign({ "User-Agent": UA, Referer: u, Origin: "https://" + host }, m.headers || {});
+        const hdrs = Object.assign({ "User-Agent": UA, Referer: u, Origin: "https://" + host }, limpias(m.headers));
         log("media " + (String(m.url).split("/")[2] || "") + " hdr=" + Object.keys(hdrs).join(","));
-        return armar(m.url, hdrs, dur, nombre(lista[i], i));
+        const sale = armar(m.url, hdrs, dur, nombre(lista[i], i));
+        if (!respaldo) respaldo = sale;
+        if (/\.mp4(\?|$)/i.test(m.url) || await funciona(m.url, hdrs)) return sale;
+        log("servidor descartado " + nombre(lista[i], i));
+        continue;
       }
       log("captura sin media");
     } catch (e) {
@@ -302,6 +331,7 @@ export async function resolve(ref) {
       if (e && e.code === "busy") break;
     }
   }
+  if (respaldo) return respaldo;
   throw kino.error("unavailable", (ultimo && ultimo.code) || "sin enlace", {
     userMessage: "Los servidores de este título no dieron enlace; prueba otro momento.",
   });

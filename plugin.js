@@ -2,7 +2,6 @@ const BASE = "https://pelisjuanita.com/tv/app/";
 const SITIO = "https://pelisjuanita.com/";
 const IMG = "https://image.tmdb.org/t/p/w500";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36";
-const UAWV = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/121.0.0.0 Mobile Safari/537.36";
 const VER = "9";
 const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
@@ -67,23 +66,33 @@ const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "ap
 async function crudo(url, hdrs) {
   try {
     const r = await kino.fetch(url, { headers: hdrs });
-    return { status: r.status, t: await cuerpo(r) };
+    let hs = "";
+    try { hs = JSON.stringify(r.headers || {}); } catch (e) {}
+    return { status: r.status, t: await cuerpo(r), h: hs };
   } catch (e) {
-    return { status: 0, t: String((e && e.code) || e) };
+    return { status: 0, t: String((e && e.code) || e), h: "" };
   }
 }
 
 async function diag() {
+  const v = await crudo(BASE + "version.php", { "User-Agent": UA });
+  log("diag ver=" + v.status + " h=" + v.h.slice(0, 700));
+  const ck = [];
+  const re = /"set-cookie"\s*:\s*"([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(v.h))) ck.push(m[1]);
+  log("diag cookies=" + ck.length + " " + ck.join(" | ").slice(0, 200));
+
   const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
-  const casos = [
-    ["UA app", b, { "User-Agent": UA }],
-    ["UA wv", b, { "User-Agent": UAWV }],
-    ["UA app+ref", b, { "User-Agent": UA, Referer: SITIO + "tv/app/index.html" }],
-  ];
-  for (const c of casos) {
-    const r = await crudo(c[1], c[2]);
-    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 40).replace(/\s+/g, " "));
+  const c1 = await crudo(b, { "User-Agent": UA });
+  log("diag sin-cookie=" + c1.status);
+  if (ck.length) {
+    const jar = ck.map((c) => c.split(";")[0]).join("; ");
+    const c2 = await crudo(b, { "User-Agent": UA, Cookie: jar });
+    log("diag con-cookie=" + c2.status + " " + c2.t.slice(0, 40).replace(/\s+/g, " "));
   }
+  const c3 = await crudo(BASE + "canales_json.php?app_version=" + VER, { "User-Agent": UA });
+  log("diag canales=" + c3.status + " " + c3.t.slice(0, 30).replace(/\s+/g, " "));
 }
 
 async function soloFetch(path) {
@@ -168,7 +177,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.0.8");
+  log("home v1.0.9");
   await diag();
 
   let pool = [];
@@ -307,7 +316,7 @@ export async function resolve(ref) {
     try {
       log("captura " + nombre(lista[i], i));
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
-      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(\?|$)/i.test(String(x.url || "")));
+      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(?|$)/i.test(String(x.url || "")));
       if (m && m.url) return armar(m.url, m.headers || { "User-Agent": UA }, dur, nombre(lista[i], i));
       log("captura sin media");
     } catch (e) {

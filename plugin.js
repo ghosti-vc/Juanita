@@ -285,11 +285,16 @@ export async function resolve(ref) {
   for (let i = 0; i < Math.min(lista.length, 4); i++) {
     const u = String(lista[i].url || lista[i].link || "");
     if (!u) continue;
+    const host = u.split("/")[2] || "";
     try {
-      log("captura " + nombre(lista[i], i) + " " + (u.split("/")[2] || ""));
+      log("captura " + nombre(lista[i], i) + " " + host);
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
-      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(\?|$)/i.test(String(x.url || "")));
-      if (m && m.url) return armar(m.url, m.headers || { "User-Agent": UA }, dur, nombre(lista[i], i));
+      const m = (pg.media || [])[0];
+      if (m && m.url) {
+        const hdrs = Object.assign({ "User-Agent": UA, Referer: u, Origin: "https://" + host }, m.headers || {});
+        log("media " + (String(m.url).split("/")[2] || "") + " hdr=" + Object.keys(hdrs).join(","));
+        return armar(m.url, hdrs, dur, nombre(lista[i], i));
+      }
       log("captura sin media");
     } catch (e) {
       ultimo = e;

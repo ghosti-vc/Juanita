@@ -73,24 +73,26 @@ async function crudo(url, hdrs) {
 }
 
 async function diag() {
-  const v = await crudo(BASE + "version.php", { "User-Agent": UA });
-  let seed = "";
-  try { seed = (JSON.parse(v.t) || {}).sec_seed || ""; } catch (e) {}
-  log("diag seed=" + String(seed).slice(0, 40));
+  let id = "", tit = "pure luck";
+  try {
+    const j = await soloFetch("buscar.php?q=pure+luck&pagina=1");
+    const it = (j.datos || [])[0] || {};
+    id = String(it.id || "");
+    tit = String(it.titulo || tit);
+  } catch (e) {}
+  log("diag id=" + id);
 
-  const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
-  const K = CLAVE;
-  const casos = [
-    ["1 key", b + "&key=" + enc(K), {}],
-    ["2 llave", b + "&llave=" + enc(K), {}],
-    ["3 hdr-api", b, { "X-Api-Key": K }],
-    ["4 hdr-auth", b, { Authorization: "Bearer " + K }],
-    ["5 md5a", b + "&sec=" + kino.crypto.hash("md5", seed + K), {}],
-    ["6 md5b", b + "&sec=" + kino.crypto.hash("md5", K + seed), {}],
+  const urls = [
+    "buscar.php?id=" + enc(id) + "&app_version=" + VER,
+    "buscar.php?q=" + enc(tit) + "&servidores=1&app_version=" + VER,
   ];
-  for (const c of casos) {
-    const r = await crudo(c[1], Object.assign({ "User-Agent": UA }, c[2]));
-    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 40).replace(/\s+/g, " "));
+  ["detalle", "movie", "pelicula", "ver", "ficha", "titulo", "info", "play", "repro", "servidores", "links", "data"].forEach((n) => {
+    urls.push(n + ".php?slug=pure-luck&app_version=" + VER);
+  });
+
+  for (const u of urls) {
+    const r = await crudo(BASE + u, { "User-Agent": UA });
+    log("diag " + u.split("?")[0] + "=" + r.status + " len=" + r.t.length + " srv=" + (/servidor/i.test(r.t) ? 1 : 0));
   }
 }
 
@@ -154,18 +156,19 @@ const nombre = (s, i) => {
 function item(x) {
   const tipo = String(x.tipo || "").toUpperCase();
   if (!x || !x.slug || tipo === "TV" || tipo === "LIVE") return null;
-  const serie = tipo === "SERIES";
+  const serie = tipo === "SERIES" || tipo === "SERIE";
   const ref = (serie ? "s|" : "p|") + x.slug;
   return {
     id: saneado(ref),
     ref,
     title: x.titulo || x.nombre || "Título",
     kind: serie ? "series" : "movie",
-    year: (x.anio || "").slice(0, 4) || undefined,
-    poster: img(x.imagen),
-    backdrop: img(x.imagen),
+    year: (x.fecha_estreno || x.anio || "").slice(0, 4) || undefined,
+    poster: img(x.img_frente || x.imagen),
+    backdrop: img(x.img_fondo || x.img_frente || x.imagen),
     rating: Number(x.votos) || undefined,
     quality: (x.calidad || "").trim() || undefined,
+    overview: x.sinopsis || undefined,
     genres: gen(x.genero),
   };
 }
@@ -182,21 +185,16 @@ async function fichaPorSlug(slug) {
       const j = await soloFetch("buscar.php?q=" + enc(v) + "&pagina=1");
       const d = j.datos;
       const arr = Array.isArray(d) ? d : d ? [d] : [];
-      log("ficha q=" + v + " n=" + arr.length);
       if (!arr.length) continue;
       const x = arr.find((o) => o && o.slug === slug) || arr[0];
-      if (!x) continue;
-      log("campos=" + Object.keys(x).join(",").slice(0, 200) + " srv=" + (x.servidores ? 1 : 0));
-      if (x.servidores) return x;
-    } catch (e) {
-      log("ficha fallo " + ((e && e.code) || e));
-    }
+      if (x) return x;
+    } catch (e) {}
   }
   return null;
 }
 
 export async function home() {
-  log("home v1.1.8");
+  log("home v1.1.9");
 
   let pool = [];
   try {

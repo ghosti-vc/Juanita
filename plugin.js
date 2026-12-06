@@ -23,7 +23,6 @@ const GEN = {
   suspense: "suspense", terror: "terror", western: "western",
 };
 
-// Hosts que reproducen primero; los problemáticos al final.
 const PREF = ["voe.", "seriesplayer.", "superplayer.", "dr0pstream.", "morencius.", "streamwish.", "callistanise."];
 
 function log(m) { try { kino.log(m); } catch (x) {} }
@@ -337,13 +336,14 @@ export async function episodes(ref) {
   };
 }
 
-function armar(url, headers, dur, srv) {
+function armar(url, headers, dur, srv, alts) {
   const stream = { url, headers, label: srv };
   if (/\.m3u8(\?|$)/i.test(url)) stream.mime = HLS;
   if (dur > 60000) {
     stream.durationMs = dur;
     stream.skip = { endingStartMs: Math.max(15000, dur - 30000) };
   }
+  if (alts && alts.length) stream.alternatives = alts.slice(0, 6);
   return stream;
 }
 
@@ -420,9 +420,9 @@ function mejorVariante(txt, base) {
   return mejor;
 }
 
-async function capturar(u) {
+async function capturar(u, ms) {
   const opciones = {
-    timeoutMs: 10000,
+    timeoutMs: ms,
     headers: { Referer: SITIO + "tv/", Origin: "https://pelisjuanita.com" },
     match: "\\.m3u8|master\\.txt|videoplayback|/hls/",
     returnCookiesOnTimeout: true,
@@ -456,13 +456,12 @@ async function ordenar(lista) {
   const m = await malos();
   const peso = (s) => {
     const u = String(s.url || s.link || "");
-    const h = origen(u);
     let n = 50;
     for (let i = 0; i < PREF.length; i++) if (u.indexOf(PREF[i]) >= 0) { n = i; break; }
     if (/vimeus\.net/.test(u)) n = 90;
     if (/waaw\.to|netu/.test(u)) n = 80;
     if (/doodstream|dood\./.test(u)) n = 70;
-    return n + (m[h] || 0) * 15;
+    return n + (m[origen(u)] || 0) * 15;
   };
   return lista.slice().sort((a, b) => peso(a) - peso(b));
 }
@@ -477,23 +476,70 @@ async function servidoresDeEpisodio(p) {
   return { datos: d, lista };
 }
 
+async function porCaptura(s, i) {
+  const u = String(s.url || s.link || "");
+  const h = origen(u);
+  log("captura " + nombre(s, i) + " " + h.replace(/^https?:\/\//, ""));
+  const { pg, media } = await capturar(u, 12000);
+  if (!media || !media.url) { log("sin media " + i); await marcar(h, false); return null; }
+  const headers = cabecerasDe(media, u);
+  const ck = galletas(pg);
+  if (ck) headers["Cookie"] = ck;
+  if (pg && pg.userAgent) headers["User-Agent"] = pg.userAgent;
+  const txt = await manifiestoOk(media.url, headers);
+  if (!txt) { await marcar(h, false); return null; }
+  let url = media.url;
+  if (txt.indexOf("#EXT-X-STREAM-INF") >= 0) {
+    const v = mejorVariante(txt, url);
+    if (!v) return null;
+    if (!await manifiestoOk(v, headers)) { await marcar(h, false); return null; }
+    url = v;
+  }
+  await marcar(h, true);
+  log("listo captura " + nombre(s, i));
+  return { url, headers, label: nombre(s, i), i };
+}
+
+async function porHtml(s, i) {
+  const u = String(s.url || s.link || "");
+  if (!/^https?:/i.test(u)) return null;
+  let html = "";
+  try {
+    const r = await kino.fetch(u, { headers: { "User-Agent": UA, Referer: SITIO + "tv/", Accept: "text/html,*/*" } });
+    html = await cuerpo(r);
+  } catch (e) { return null; }
+  if (!html) return null;
+  const m = /(https?:(?:\\?\/){2}[^"'\s\\]+?\.(?:m3u8|mp4)[^"'\s\\]*)/i.exec(html);
+  if (!m) return null;
+  const url = m[1].replace(/\\\//g, "/");
+  const headers = { "User-Agent": UA, Referer: u, Origin: origen(u), Accept: "*/*" };
+  const txt = await manifiestoOk(url, headers);
+  if (!txt) return null;
+  log("listo html " + nombre(s, i));
+  return { url, headers, label: nombre(s, i), i };
+}
+
 export async function resolve(ref) {
-  const p = trocear(ref);
+  const crudo = String(ref);
+  const partes = crudo.split("~");
+  const baseRef = partes[0];
+  const solo = partes[1] != null ? Number(partes[1]) : null;
+  const p = trocear(baseRef);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
 
-  const ck = "res:" + String(ref);
+  const ck = "res:" + baseRef;
   const guardado = await get(ck);
   if (guardado) {
     try {
       const o = JSON.parse(guardado);
-      if (o && o.url && Date.now() - o.t < 1200000) {
+      if (o && o.url && Date.now() - o.t < 1200000 && (solo == null || o.solo === solo)) {
         log("cache " + o.label);
-        return armar(o.url, o.headers, o.dur, o.label);
+        return armar(o.url, o.headers, o.dur, o.label, o.alts);
       }
     } catch (e) {}
   }
 
-  log("resolve " + p.tipo + " " + p.id);
+  log("resolve " + p.tipo + " " + p.id + (solo != null ? " srv=" + solo : ""));
 
   let datos = null, lista = [];
   if (p.tipo === "e") {
@@ -516,56 +562,58 @@ export async function resolve(ref) {
     const u = String(lista[i].url || lista[i].link || "");
     if (/\.(m3u8|mp4)(\?|$)/i.test(u)) {
       log("directo " + nombre(lista[i], i));
-      const st = armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i));
-      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label }));
+      const st = armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i), null);
+      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label, alts: null, solo }));
       return st;
     }
   }
 
-  lista = await ordenar(lista);
+  if (solo == null) lista = await ordenar(lista);
 
-  let ultimo = null;
-  const t0 = Date.now();
-  for (let i = 0; i < Math.min(lista.length, 3); i++) {
-    if (Date.now() - t0 > 40000) { log("tiempo agotado"); break; }
-    const u = String(lista[i].url || lista[i].link || "");
-    if (!u) continue;
-    const h = origen(u);
-    try {
-      log("captura " + nombre(lista[i], i) + " " + h.replace(/^https?:\/\//, ""));
-      const { pg, media } = await capturar(u);
-      if (!media || !media.url) { log("sin media"); await marcar(h, false); continue; }
+  const alts = lista.map((s, i) => ({ label: nombre(s, i), ref: baseRef + "~" + i })).slice(0, 8);
 
-      const headers = cabecerasDe(media, u);
-      const ck2 = galletas(pg);
-      if (ck2) { headers["Cookie"] = ck2; log("cookies " + Object.keys(pg.cookies || {}).length); }
-      if (pg && pg.userAgent) headers["User-Agent"] = pg.userAgent;
+  let ganador = null;
+  let viva = false;
 
-      log("media " + origen(media.url).replace(/^https?:\/\//, "") + " hdr=" + Object.keys(headers).join(","));
+  if (solo != null) {
+    const s = lista[solo];
+    if (!s) throw kino.error("unavailable", "servidor fuera de lista");
+    const r = await porCaptura(s, solo).catch(() => null);
+    if (!r) throw kino.error("unavailable", "sin enlace");
+    ganador = r;
+  } else {
+    viva = true;
+    porCaptura(lista[0], 0)
+      .then((v) => { if (v && !ganador) ganador = v; })
+      .catch(() => null)
+      .then(() => { viva = false; });
 
-      let url = media.url;
-      const txt = await manifiestoOk(url, headers);
-      if (!txt) { log("manifiesto bloqueado, sigo"); await marcar(h, false); continue; }
+    for (let i = 1; i < Math.min(lista.length, 5); i++) {
+      porHtml(lista[i], i)
+        .then((v) => { if (v && !ganador) ganador = v; })
+        .catch(() => null);
+    }
 
-      if (txt.indexOf("#EXT-X-STREAM-INF") >= 0) {
-        const v = mejorVariante(txt, url);
-        if (v && await manifiestoOk(v, headers)) url = v;
-        else if (v) { log("variante bloqueada, sigo"); await marcar(h, false); continue; }
-        else log("sin variante");
+    const fin = Date.now() + 12000;
+    while (!ganador && Date.now() < fin) await kino.sleep(200);
+
+    while (viva) await kino.sleep(200);
+
+    if (!ganador) {
+      for (let i = 1; i < Math.min(lista.length, 4) && !ganador; i++) {
+        const r = await porCaptura(lista[i], i).catch(() => null);
+        if (r) ganador = r;
       }
-
-      await marcar(h, true);
-      const st = armar(url, headers, dur, nombre(lista[i], i));
-      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label }));
-      return st;
-    } catch (e) {
-      ultimo = e;
-      log("captura fallo " + ((e && e.code) || e));
-      await marcar(h, false);
-      if (e && e.code === "busy") break;
     }
   }
-  throw kino.error("unavailable", (ultimo && ultimo.code) || "sin enlace", {
+
+  if (!ganador) throw kino.error("unavailable", "sin enlace", {
     userMessage: "Los servidores de este título no dieron enlace; prueba otro momento.",
   });
+
+  log("elegido " + ganador.label + " srv=" + ganador.i);
+  const otras = alts.filter((a) => a.ref !== baseRef + "~" + ganador.i);
+  const st = armar(ganador.url, ganador.headers, dur, ganador.label, otras);
+  await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label, alts: otras, solo }));
+  return st;
 }

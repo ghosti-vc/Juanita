@@ -74,25 +74,32 @@ async function crudo(url, hdrs) {
   }
 }
 
+function cookiesDe(h) {
+  const out = [];
+  String(h || "").split(",").forEach((trozo) => {
+    const i = trozo.indexOf("set-cookie");
+    if (i < 0) return;
+    const j = trozo.indexOf(":", i);
+    if (j < 0) return;
+    const v = trozo.slice(j + 1).replace(/"/g, "").trim();
+    if (v) out.push(v.split(";")[0].trim());
+  });
+  return out;
+}
+
 async function diag() {
   const v = await crudo(BASE + "version.php", { "User-Agent": UA });
-  log("diag ver=" + v.status + " h=" + v.h.slice(0, 700));
-  const ck = [];
-  const re = /"set-cookie"\s*:\s*"([^"]+)"/gi;
-  let m;
-  while ((m = re.exec(v.h))) ck.push(m[1]);
-  log("diag cookies=" + ck.length + " " + ck.join(" | ").slice(0, 200));
+  log("diag ver=" + v.status + " h=" + v.h.slice(0, 500));
+  const ck = cookiesDe(v.h);
+  log("diag cookies=" + ck.length + " " + ck.join(" | ").slice(0, 160));
 
   const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
   const c1 = await crudo(b, { "User-Agent": UA });
   log("diag sin-cookie=" + c1.status);
   if (ck.length) {
-    const jar = ck.map((c) => c.split(";")[0]).join("; ");
-    const c2 = await crudo(b, { "User-Agent": UA, Cookie: jar });
+    const c2 = await crudo(b, { "User-Agent": UA, Cookie: ck.join("; ") });
     log("diag con-cookie=" + c2.status + " " + c2.t.slice(0, 40).replace(/\s+/g, " "));
   }
-  const c3 = await crudo(BASE + "canales_json.php?app_version=" + VER, { "User-Agent": UA });
-  log("diag canales=" + c3.status + " " + c3.t.slice(0, 30).replace(/\s+/g, " "));
 }
 
 async function soloFetch(path) {
@@ -177,7 +184,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.0.9");
+  log("home v1.1.0");
   await diag();
 
   let pool = [];
@@ -316,7 +323,7 @@ export async function resolve(ref) {
     try {
       log("captura " + nombre(lista[i], i));
       const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
-      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(?|$)/i.test(String(x.url || "")));
+      const m = (pg.media || []).find((x) => /\.(m3u8|mp4)(\?|$)/i.test(String(x.url || "")));
       if (m && m.url) return armar(m.url, m.headers || { "User-Agent": UA }, dur, nombre(lista[i], i));
       log("captura sin media");
     } catch (e) {

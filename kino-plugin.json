@@ -11,4 +11,4 @@
   "streamHosts": "any",
   "fetchHosts": "any",
   "capabilities": ["home", "search", "episodes", "resolve"]
-}
+} 

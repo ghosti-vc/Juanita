@@ -7,7 +7,6 @@ const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
 const enc = encodeURIComponent;
 
-// Firma: sha256(cert:paquete::semilla:minuto) + "." + minuto. La ruta va vacía.
 const CERT = "9381e4d77c1d42a3d02472331249bed8e76a8df6af7082214ea8fcfc30aa653d";
 const PKG = "com.pelisjuanita.app";
 let SEED = "pj_seed_ncuJEqlQ2784Z4hxGw0X";
@@ -23,6 +22,9 @@ const GEN = {
   infantil: "infantil", misterio: "misterio", "música": "musica", romance: "romance",
   suspense: "suspense", terror: "terror", western: "western",
 };
+
+// Hosts que reproducen primero; los problemáticos al final.
+const PREF = ["voe.", "seriesplayer.", "superplayer.", "dr0pstream.", "morencius.", "streamwish.", "callistanise."];
 
 function log(m) { try { kino.log(m); } catch (x) {} }
 
@@ -174,24 +176,63 @@ function descifrar(v) {
   return out;
 }
 
-export async function home() {
-  const filas = [];
-  const fuentes = [
-    ["movies.php?orden=recientes&pagina=1", "Películas recientes", "peliculas"],
-    ["series.php?orden=recientes&pagina=1", "Series recientes", "series"],
-  ];
-  for (let i = 0; i < fuentes.length; i++) {
-    const f = fuentes[i];
-    try {
-      const j = await api(f[0]);
-      const its = (j.datos || j.items || []).map(item).filter(Boolean);
-      log("fila " + f[2] + " n=" + its.length);
-      if (its.length) filas.push({ id: "r" + i, title: f[1], genre: f[2], items: its });
-    } catch (e) { log("fila fallo " + ((e && e.code) || e)); }
+function secciones(j) {
+  const out = [];
+  const arr = j.secciones || j.sections || null;
+  if (Array.isArray(arr)) {
+    arr.forEach((s, i) => {
+      if (!s || typeof s !== "object") return;
+      const its = (s.items || s.datos || s.peliculas || s.series || []).map(item).filter(Boolean);
+      const tit = s.titulo || s.nombre || s.title || s.seccion || ("Sección " + (i + 1));
+      if (its.length) out.push({ id: "h" + i, title: String(tit), genre: "peliculas", items: its });
+    });
   }
+  if (!out.length) {
+    const its = (j.datos || j.items || []).map(item).filter(Boolean);
+    if (its.length) out.push({ id: "h0", title: "Estrenos", genre: "peliculas", items: its });
+  }
+  return out;
+}
+
+export async function home() {
+  const c = await get("home");
+  if (c) {
+    try {
+      const o = JSON.parse(c);
+      if (o && o.v && Date.now() - o.t < 600000) return o.v;
+    } catch (e) {}
+  }
+
+  let filas = [];
+  try {
+    const j = await api("home.php");
+    filas = secciones(j);
+    log("home secciones=" + filas.length);
+  } catch (e) { log("home.php " + ((e && e.code) || e)); }
+
+  if (!filas.length) {
+    const fuentes = [
+      ["movies.php?orden=estrenos&pagina=1", "Estrenos", "peliculas"],
+      ["movies.php?orden=tendencias&pagina=1", "Tendencias", "peliculas"],
+      ["movies.php?orden=populares&pagina=1", "Populares", "peliculas"],
+      ["series.php?orden=estrenos&pagina=1", "Series de estreno", "series"],
+      ["series.php?orden=tendencias&pagina=1", "Series en tendencia", "series"],
+    ];
+    for (let i = 0; i < fuentes.length; i++) {
+      const f = fuentes[i];
+      try {
+        const j = await api(f[0]);
+        const its = (j.datos || j.items || []).map(item).filter(Boolean);
+        log("fila " + f[2] + " n=" + its.length);
+        if (its.length) filas.push({ id: "r" + i, title: f[1], genre: f[2], items: its });
+      } catch (e) { log("fila fallo " + ((e && e.code) || e)); }
+    }
+  }
+
   if (!filas.length) throw kino.error("unavailable", "home vacio", {
     userMessage: "El catálogo no respondió; vuelve a intentarlo en un minuto.",
   });
+  await set("home", JSON.stringify({ t: Date.now(), v: filas }));
   return filas;
 }
 
@@ -381,7 +422,7 @@ function mejorVariante(txt, base) {
 
 async function capturar(u) {
   const opciones = {
-    timeoutMs: 14000,
+    timeoutMs: 10000,
     headers: { Referer: SITIO + "tv/", Origin: "https://pelisjuanita.com" },
     match: "\\.m3u8|master\\.txt|videoplayback|/hls/",
     returnCookiesOnTimeout: true,
@@ -397,6 +438,35 @@ async function capturar(u) {
   return { pg, media };
 }
 
+async function malos() {
+  const c = await get("malos");
+  if (!c) return {};
+  try { return JSON.parse(c) || {}; } catch (e) { return {}; }
+}
+
+async function marcar(host, ok) {
+  if (!host) return;
+  const m = await malos();
+  if (ok) delete m[host];
+  else m[host] = (m[host] || 0) + 1;
+  await set("malos", JSON.stringify(m));
+}
+
+async function ordenar(lista) {
+  const m = await malos();
+  const peso = (s) => {
+    const u = String(s.url || s.link || "");
+    const h = origen(u);
+    let n = 50;
+    for (let i = 0; i < PREF.length; i++) if (u.indexOf(PREF[i]) >= 0) { n = i; break; }
+    if (/vimeus\.net/.test(u)) n = 90;
+    if (/waaw\.to|netu/.test(u)) n = 80;
+    if (/doodstream|dood\./.test(u)) n = 70;
+    return n + (m[h] || 0) * 15;
+  };
+  return lista.slice().sort((a, b) => peso(a) - peso(b));
+}
+
 async function servidoresDeEpisodio(p) {
   const t = p.temp || "1";
   const j = await api("series.php?slug=" + enc(p.id) + "&t=" + t + "&e=" + p.ep);
@@ -404,22 +474,25 @@ async function servidoresDeEpisodio(p) {
   let lista = descifrar(j.servidores);
   if (!lista.length) lista = descifrar(d && d.servidores);
   log("ep srv=" + lista.length);
-
-  if (!lista.length) {
-    const eps = await listaCaps(p.id, t);
-    const cap = eps.filter((x) => Number(x.enum || x.e) === Number(p.ep))[0] || eps[Number(p.ep) - 1] || null;
-    if (cap) {
-      lista = descifrar(cap.servidores);
-      log("ep srv2=" + lista.length);
-      if (lista.length) return { datos: cap, lista };
-    }
-  }
   return { datos: d, lista };
 }
 
 export async function resolve(ref) {
   const p = trocear(ref);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
+
+  const ck = "res:" + String(ref);
+  const guardado = await get(ck);
+  if (guardado) {
+    try {
+      const o = JSON.parse(guardado);
+      if (o && o.url && Date.now() - o.t < 1200000) {
+        log("cache " + o.label);
+        return armar(o.url, o.headers, o.dur, o.label);
+      }
+    } catch (e) {}
+  }
+
   log("resolve " + p.tipo + " " + p.id);
 
   let datos = null, lista = [];
@@ -443,42 +516,52 @@ export async function resolve(ref) {
     const u = String(lista[i].url || lista[i].link || "");
     if (/\.(m3u8|mp4)(\?|$)/i.test(u)) {
       log("directo " + nombre(lista[i], i));
-      return armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i));
+      const st = armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i));
+      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label }));
+      return st;
     }
   }
 
+  lista = await ordenar(lista);
+
   let ultimo = null;
   const t0 = Date.now();
-  for (let i = 0; i < Math.min(lista.length, 4); i++) {
-    if (Date.now() - t0 > 48000) { log("tiempo agotado"); break; }
+  for (let i = 0; i < Math.min(lista.length, 3); i++) {
+    if (Date.now() - t0 > 40000) { log("tiempo agotado"); break; }
     const u = String(lista[i].url || lista[i].link || "");
     if (!u) continue;
+    const h = origen(u);
     try {
-      log("captura " + nombre(lista[i], i) + " " + origen(u).replace(/^https?:\/\//, ""));
+      log("captura " + nombre(lista[i], i) + " " + h.replace(/^https?:\/\//, ""));
       const { pg, media } = await capturar(u);
-      if (!media || !media.url) { log("sin media"); continue; }
+      if (!media || !media.url) { log("sin media"); await marcar(h, false); continue; }
 
       const headers = cabecerasDe(media, u);
-      const ck = galletas(pg);
-      if (ck) { headers["Cookie"] = ck; log("cookies " + Object.keys(pg.cookies || {}).length); }
+      const ck2 = galletas(pg);
+      if (ck2) { headers["Cookie"] = ck2; log("cookies " + Object.keys(pg.cookies || {}).length); }
       if (pg && pg.userAgent) headers["User-Agent"] = pg.userAgent;
 
       log("media " + origen(media.url).replace(/^https?:\/\//, "") + " hdr=" + Object.keys(headers).join(","));
 
       let url = media.url;
       const txt = await manifiestoOk(url, headers);
-      if (!txt) { log("manifiesto bloqueado, sigo"); continue; }
+      if (!txt) { log("manifiesto bloqueado, sigo"); await marcar(h, false); continue; }
 
       if (txt.indexOf("#EXT-X-STREAM-INF") >= 0) {
         const v = mejorVariante(txt, url);
         if (v && await manifiestoOk(v, headers)) url = v;
-        else if (v) { log("variante bloqueada, sigo"); continue; }
+        else if (v) { log("variante bloqueada, sigo"); await marcar(h, false); continue; }
         else log("sin variante");
       }
-      return armar(url, headers, dur, nombre(lista[i], i));
+
+      await marcar(h, true);
+      const st = armar(url, headers, dur, nombre(lista[i], i));
+      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label }));
+      return st;
     } catch (e) {
       ultimo = e;
       log("captura fallo " + ((e && e.code) || e));
+      await marcar(h, false);
       if (e && e.code === "busy") break;
     }
   }

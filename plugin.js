@@ -153,21 +153,25 @@ const nombre = (s, i) => {
   return n && n.toLowerCase() !== "unknown" ? n : "Servidor " + (i + 1);
 };
 
+const SERIE = /serie|anime|dorama|novela|temporada/i;
+
 function item(x) {
+  if (!x || !x.slug) return null;
   const tipo = String(x.tipo || "").toUpperCase();
-  if (!x || !x.slug || tipo === "TV" || tipo === "LIVE") return null;
-  const serie = tipo === "SERIES" || tipo === "SERIE";
+  if (tipo === "TV" || tipo === "LIVE") return null;
+  const serie = SERIE.test(tipo) || Number(x.temporadas) > 0;
   const ref = (serie ? "s|" : "p|") + x.slug;
+  const foto = x.img_frente || x.imagen || x.poster || x.img_poster || x.portada || x.cover;
   return {
     id: saneado(ref),
     ref,
     title: x.titulo || x.nombre || "Título",
     kind: serie ? "series" : "movie",
-    year: (x.fecha_estreno || x.anio || "").slice(0, 4) || undefined,
-    poster: img(x.img_frente || x.imagen),
-    backdrop: img(x.img_fondo || x.img_frente || x.imagen),
+    year: String(x.fecha_estreno || x.anio || "").slice(0, 4) || undefined,
+    poster: img(foto),
+    backdrop: img(x.img_fondo || foto),
     rating: Number(x.votos) || undefined,
-    quality: (x.calidad || "").trim() || undefined,
+    quality: String(x.calidad || "").trim() || undefined,
     overview: x.sinopsis || undefined,
     genres: gen(x.genero),
   };
@@ -182,6 +186,18 @@ export async function home() {
     if (its.length) rows.push({ id: "r" + rows.length, title: s.categoria || "Destacados", genre: its[0].kind === "series" ? "series" : "peliculas", items: its });
     if (rows.length >= 20) break;
   }
+  try {
+    const todos = (j.sections || []).reduce((a, sec) => a.concat(sec.data || []), []);
+    const tipos = {};
+    let sinFoto = 0, sinSlug = 0;
+    todos.forEach((x) => {
+      if (!x || !x.slug) { sinSlug++; return; }
+      const t = String(x.tipo || "?").toUpperCase();
+      tipos[t] = (tipos[t] || 0) + 1;
+      if (!(x.img_frente || x.imagen || x.poster || x.img_poster || x.portada || x.cover)) sinFoto++;
+    });
+    log("home tipos=" + JSON.stringify(tipos) + " sinFoto=" + sinFoto + " sinSlug=" + sinSlug);
+  } catch (e) {}
   log("home filas=" + rows.length);
   if (!rows.length) throw kino.error("unavailable", "sin catálogo", {
     userMessage: "Pelisjuanita no devolvió catálogo; vuelve a intentarlo en un momento.",
@@ -252,6 +268,25 @@ function limpias(h) {
   return out;
 }
 
+const BUENOS = /voe\.sx|dr0pstream|superplayer|vibuxer|streamhg/i;
+const MALOS = /fortamomar\.workers\.dev|vsembed|vimeus/i;
+const HORAS = 12 * 3600 * 1000;
+
+async function fallos() {
+  try {
+    const o = JSON.parse((await get("hostsmal")) || "{}");
+    const out = {};
+    Object.keys(o).forEach((h) => { const v = (o[h] || []).filter((t) => Date.now() - t < HORAS); if (v.length) out[h] = v; });
+    return out;
+  } catch (e) { return {}; }
+}
+
+async function anotarFallo(host) {
+  const o = await fallos();
+  o[host] = (o[host] || []).concat(Date.now()).slice(-5);
+  await set("hostsmal", JSON.stringify(o));
+}
+
 async function funciona(url, hdrs) {
   try {
     const r = await kino.fetch(url, { headers: Object.assign({}, hdrs, { Range: "bytes=0-2047" }) });
@@ -306,14 +341,19 @@ export async function resolve(ref) {
   let ultimo = null;
   let respaldo = null;
   const t0 = Date.now();
-  for (let i = 0; i < Math.min(lista.length, 6); i++) {
-    if (Date.now() - t0 > 45000) break;
+  const malos = await fallos();
+  const hostDe = (x) => String(x.url || x.link || "").split("/")[2] || "";
+  const puntos = (x) => (BUENOS.test(hostDe(x)) ? 0 : MALOS.test(hostDe(x)) ? 4 : 2) + Math.min(3, (malos[hostDe(x)] || []).length);
+  const orden = lista.map((x, i) => i).filter((i) => hostDe(lista[i])).sort((a, b) => puntos(lista[a]) - puntos(lista[b]) || a - b).slice(0, 6);
+  log("orden " + orden.map((i) => hostDe(lista[i])).join(" > "));
+  for (const i of orden) {
+    if (Date.now() - t0 > 40000) break;
     const u = String(lista[i].url || lista[i].link || "");
     if (!u) continue;
     const host = u.split("/")[2] || "";
     try {
       log("captura " + nombre(lista[i], i) + " " + host);
-      const pg = await kino.browser.capture(u, { timeoutMs: 22000 });
+      const pg = await kino.browser.capture(u, { timeoutMs: 14000 });
       const m = (pg.media || [])[0];
       if (m && m.url) {
         const hdrs = Object.assign({ "User-Agent": UA, Referer: u, Origin: "https://" + host }, limpias(m.headers));
@@ -322,6 +362,7 @@ export async function resolve(ref) {
         if (!respaldo) respaldo = sale;
         if (/\.mp4(\?|$)/i.test(m.url) || await funciona(m.url, hdrs)) return sale;
         log("servidor descartado " + nombre(lista[i], i));
+        await anotarFallo(host);
         continue;
       }
       log("captura sin media");
@@ -329,6 +370,7 @@ export async function resolve(ref) {
       ultimo = e;
       log("captura fallo " + ((e && e.code) || e));
       if (e && e.code === "busy") break;
+      await anotarFallo(host);
     }
   }
   if (respaldo) return respaldo;

@@ -257,17 +257,6 @@ export async function episodes(ref) {
   };
 }
 
-function limpias(h) {
-  const out = {};
-  const quita = [];
-  Object.keys(h || {}).forEach((k) => {
-    if (/^(access-control-|sec-|host$|connection$|content-length$|content-type$|accept-encoding$|upgrade-insecure|origin-agent|x-requested)/i.test(k)) quita.push(k);
-    else out[k] = h[k];
-  });
-  if (quita.length) log("cabeceras quitadas " + quita.join(","));
-  return out;
-}
-
 const BUENOS = /voe\.sx|dr0pstream|superplayer|vibuxer|streamhg/i;
 const MALOS = /fortamomar\.workers\.dev|vsembed|vimeus/i;
 const HORAS = 12 * 3600 * 1000;
@@ -287,15 +276,102 @@ async function anotarFallo(host) {
   await set("hostsmal", JSON.stringify(o));
 }
 
-async function funciona(url, hdrs) {
+const HDR_FUERA = /^(host|content-length|connection|accept-encoding|range|content-type|access-control-|sec-|upgrade-insecure|origin-agent|x-requested)/i;
+
+function origen(u) {
+  const m = /^(https?:\/\/[^\/?#]+)/i.exec(String(u || ""));
+  return m ? m[1] : "";
+}
+
+function juntar(base, rel) {
+  if (/^https?:/i.test(rel)) return rel;
+  const o = origen(base);
+  if (rel.charAt(0) === "/") return o + rel;
+  const q = String(base).split("?")[0];
+  return q.slice(0, q.lastIndexOf("/") + 1) + rel;
+}
+
+function consulta(u) {
+  const t = String(u);
+  const i = t.indexOf("?");
+  return i < 0 ? "" : t.slice(i);
+}
+
+function cabecerasDe(media, embed) {
+  const out = {};
+  const src = (media && media.headers) || {};
+  const quita = [];
+  for (const k in src) {
+    if (HDR_FUERA.test(k)) { quita.push(k); continue; }
+    out[k] = src[k];
+  }
+  if (quita.length) log("cabeceras quitadas " + quita.join(","));
+  const bajo = Object.keys(out).map((k) => k.toLowerCase());
+  if (bajo.indexOf("referer") < 0) out["Referer"] = embed;
+  if (bajo.indexOf("origin") < 0) out["Origin"] = origen(embed);
+  if (bajo.indexOf("accept") < 0) out["Accept"] = "*/*";
+  if (bajo.indexOf("user-agent") < 0) out["User-Agent"] = UA;
+  return out;
+}
+
+function galletas(pg) {
+  const c = (pg && pg.cookies) || null;
+  if (!c) return "";
+  const ks = Object.keys(c);
+  if (!ks.length) return "";
+  return ks.map((k) => k + "=" + c[k]).join("; ");
+}
+
+async function mirar(url, headers) {
+  const completo = /\.m3u8|master\.txt/i.test(url);
   try {
-    const r = await kino.fetch(url, { headers: Object.assign({}, hdrs, { Range: "bytes=0-2047" }) });
-    log("prueba " + (String(url).split("/")[2] || "") + "=" + r.status);
-    return r.status >= 200 && r.status < 400;
+    const h = completo ? headers : Object.assign({}, headers, { Range: "bytes=0-2047" });
+    const r = await kino.fetch(url, { headers: h });
+    const st = (r && r.status) || 0;
+    const txt = completo && st >= 200 && st < 400 ? await cuerpo(r) : "";
+    log("prueba " + (origen(url).replace(/^https?:\/\//, "")) + "=" + st);
+    return { ok: st >= 200 && st < 400, txt };
   } catch (e) {
     log("prueba fallo " + ((e && e.code) || e));
-    return true;
+    return { ok: true, txt: "" };
   }
+}
+
+function mejorVariante(txt, base) {
+  const lineas = txt.split("\n");
+  const q = consulta(base);
+  let mejor = null, mejorBw = -1;
+  for (let i = 0; i < lineas.length; i++) {
+    if (lineas[i].indexOf("#EXT-X-STREAM-INF") !== 0) continue;
+    const m = /BANDWIDTH=(\d+)/.exec(lineas[i]);
+    const bw = m ? parseInt(m[1], 10) : 0;
+    let j = i + 1;
+    while (j < lineas.length && (!lineas[j].trim() || lineas[j].charAt(0) === "#")) j++;
+    if (j >= lineas.length || bw <= mejorBw) continue;
+    let hija = juntar(base, lineas[j].trim());
+    if (q && hija.indexOf("?") < 0) hija += q;
+    mejor = hija;
+    mejorBw = bw;
+  }
+  return mejor;
+}
+
+async function capturar(u) {
+  const opciones = {
+    timeoutMs: 14000,
+    headers: { Referer: SITIO + "tv/", Origin: "https://pelisjuanita.com" },
+    match: "\\.m3u8|master\\.txt|videoplayback|/hls/",
+    returnCookiesOnTimeout: true,
+  };
+  if (kino.browser.captureAll === true) {
+    opciones.captureAll = true;
+    opciones.alsoMatch = ["\\.m3u8", "\\.key", "/subs/"];
+  }
+  const pg = await kino.browser.capture(u, opciones);
+  const media = (pg.media && pg.media[0]) ||
+    (pg.requests && pg.requests.filter((r) => /\.m3u8|master\.txt|videoplayback|\/hls\//i.test(r.url))[0]) ||
+    (pg.requests && pg.requests[0]);
+  return { pg, media };
 }
 
 function armar(url, headers, dur, srv) {
@@ -353,19 +429,31 @@ export async function resolve(ref) {
     const host = u.split("/")[2] || "";
     try {
       log("captura " + nombre(lista[i], i) + " " + host);
-      const pg = await kino.browser.capture(u, { timeoutMs: 14000 });
-      const m = (pg.media || [])[0];
-      if (m && m.url) {
-        const hdrs = Object.assign({ "User-Agent": UA, Referer: u, Origin: "https://" + host }, limpias(m.headers));
-        log("media " + (String(m.url).split("/")[2] || "") + " hdr=" + Object.keys(hdrs).join(","));
-        const sale = armar(m.url, hdrs, dur, nombre(lista[i], i));
-        if (!respaldo) respaldo = sale;
-        if (/\.mp4(\?|$)/i.test(m.url) || await funciona(m.url, hdrs)) return sale;
-        log("servidor descartado " + nombre(lista[i], i));
-        await anotarFallo(host);
-        continue;
+      const { pg, media } = await capturar(u);
+      if (!media || !media.url) { log("sin media"); await anotarFallo(host); continue; }
+
+      const headers = cabecerasDe(media, u);
+      const ck = galletas(pg);
+      if (ck) { headers["Cookie"] = ck; log("cookies " + Object.keys(pg.cookies || {}).length); }
+      if (pg && pg.userAgent) headers["User-Agent"] = pg.userAgent;
+      log("media " + origen(media.url).replace(/^https?:\/\//, "") + " hdr=" + Object.keys(headers).join(","));
+
+      let url = media.url;
+      const sale = armar(url, headers, dur, nombre(lista[i], i));
+      if (!respaldo) respaldo = sale;
+      if (/\.mp4(\?|$)/i.test(url)) return sale;
+
+      const m1 = await mirar(url, headers);
+      if (!m1.ok) { log("servidor descartado " + nombre(lista[i], i)); await anotarFallo(host); continue; }
+      if (m1.txt.indexOf("#EXT-X-STREAM-INF") >= 0) {
+        const v = mejorVariante(m1.txt, url);
+        if (v) {
+          const m2 = await mirar(v, headers);
+          if (!m2.ok) { log("variante bloqueada, sigo"); await anotarFallo(host); continue; }
+          if (consulta(url)) url = v;
+        }
       }
-      log("captura sin media");
+      return armar(url, headers, dur, nombre(lista[i], i));
     } catch (e) {
       ultimo = e;
       log("captura fallo " + ((e && e.code) || e));

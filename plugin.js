@@ -2,7 +2,6 @@ const BASE = "https://pelisjuanita.com/tv/app/";
 const SITIO = "https://pelisjuanita.com/";
 const IMG = "https://image.tmdb.org/t/p/w500";
 const UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36";
-const UAWV = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/121.0.0.0 Mobile Safari/537.36";
 const VER = "9";
 const HLS = "application/vnd.apple.mpegurl";
 const CF = /just a moment|cf-chl|challenge-platform/i;
@@ -74,19 +73,16 @@ async function crudo(url, hdrs) {
 }
 
 async function diag() {
-  const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
-  const local = "https://localhost/";
   const casos = [
-    ["A local-full", b, {
-      "User-Agent": UAWV, Referer: local, Origin: "https://localhost",
-      "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty",
-    }],
-    ["B local-origin", b, { "User-Agent": UA, Origin: "https://localhost" }],
-    ["C cross-site", b, { "User-Agent": UA, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }],
+    ["G index", SITIO + "tv/app/index.html", { "User-Agent": UA }],
+    ["H movie-page", SITIO + "movies/pure-luck", { "User-Agent": UA }],
+    ["I root", SITIO, { "User-Agent": UA }],
+    ["J params", BASE + "movies.php?orden=recientes&pagina=1&r=r1&s=1&app_version=" + VER, { "User-Agent": UA }],
+    ["K xrw", BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER, { "User-Agent": UA, "X-Requested-With": "com.pelisjuanita.app" }],
   ];
   for (const c of casos) {
     const r = await crudo(c[1], c[2]);
-    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 40).replace(/\s+/g, " "));
+    log("diag " + c[0] + "=" + r.status + " len=" + r.t.length + " " + r.t.slice(0, 50).replace(/\s+/g, " "));
   }
 }
 
@@ -172,7 +168,7 @@ async function buscar(path) {
 }
 
 export async function home() {
-  log("home v1.1.1");
+  log("home v1.1.2");
   await diag();
 
   let pool = [];

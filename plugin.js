@@ -43,8 +43,7 @@ const img = (u) => {
 const cabeceras = () => ({
   Accept: "application/json, text/plain, */*",
   "Accept-Language": "es-419,es;q=0.9",
-  Referer: SITIO + "tv/",
-  Origin: "https://pelisjuanita.com",
+  Referer: SITIO + "tv/app/",
   "User-Agent": UA,
 });
 
@@ -63,6 +62,31 @@ function limpiar(h) {
 }
 
 const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER;
+
+async function crudo(url, hdrs) {
+  try {
+    const r = await kino.fetch(url, { headers: hdrs });
+    return { status: r.status, t: await cuerpo(r) };
+  } catch (e) {
+    return { status: 0, t: String((e && e.code) || e) };
+  }
+}
+
+async function diag() {
+  const b = BASE + "movies.php?orden=recientes&pagina=1";
+  const casos = [
+    ["A ref-app", b + "&app_version=" + VER, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
+    ["B ref-html", b + "&app_version=" + VER, { Referer: SITIO + "tv/app/index.html", "User-Agent": UA }],
+    ["C localhost", b + "&app_version=" + VER, { Referer: "https://localhost/", Origin: "https://localhost", "User-Agent": UA }],
+    ["D ver999", b + "&app_version=999", { Referer: SITIO + "tv/app/", "User-Agent": UA }],
+    ["E sin-ver", b, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
+    ["F home", BASE + "home.php?app_version=" + VER, { Referer: SITIO + "tv/app/", "User-Agent": UA }],
+  ];
+  for (const c of casos) {
+    const r = await crudo(c[1], c[2]);
+    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 55).replace(/\s+/g, " "));
+  }
+}
 
 async function soloFetch(path) {
   const r = await kino.fetch(urlDe(path), { headers: cabeceras() });
@@ -151,6 +175,8 @@ async function fila(titulo, path, genero) {
 
 export async function home() {
   log("home inicio");
+  await diag();
+
   const rows = [];
   try {
     const j = await soloFetch("home.php");

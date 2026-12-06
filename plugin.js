@@ -63,6 +63,37 @@ function limpiar(h) {
 
 const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER;
 
+async function crudo(url, hdrs) {
+  try {
+    const r = await kino.fetch(url, { headers: hdrs });
+    return { status: r.status, t: await cuerpo(r) };
+  } catch (e) {
+    return { status: 0, t: String((e && e.code) || e) };
+  }
+}
+
+async function diag() {
+  const v = await crudo(BASE + "version.php", { "User-Agent": UA });
+  let seed = "";
+  try { seed = (JSON.parse(v.t) || {}).sec_seed || ""; } catch (e) {}
+  log("diag seed=" + String(seed).slice(0, 40));
+
+  const b = BASE + "movies.php?orden=recientes&pagina=1&app_version=" + VER;
+  const K = CLAVE;
+  const casos = [
+    ["1 key", b + "&key=" + enc(K), {}],
+    ["2 llave", b + "&llave=" + enc(K), {}],
+    ["3 hdr-api", b, { "X-Api-Key": K }],
+    ["4 hdr-auth", b, { Authorization: "Bearer " + K }],
+    ["5 md5a", b + "&sec=" + kino.crypto.hash("md5", seed + K), {}],
+    ["6 md5b", b + "&sec=" + kino.crypto.hash("md5", K + seed), {}],
+  ];
+  for (const c of casos) {
+    const r = await crudo(c[1], Object.assign({ "User-Agent": UA }, c[2]));
+    log("diag " + c[0] + "=" + r.status + " " + r.t.slice(0, 40).replace(/\s+/g, " "));
+  }
+}
+
 async function soloFetch(path) {
   const r = await kino.fetch(urlDe(path), { headers: cabeceras() });
   const t = await cuerpo(r);
@@ -156,7 +187,6 @@ async function fichaPorSlug(slug) {
       const x = arr.find((o) => o && o.slug === slug) || arr[0];
       if (!x) continue;
       log("campos=" + Object.keys(x).join(",").slice(0, 200) + " srv=" + (x.servidores ? 1 : 0));
-      log("ejemplo=" + JSON.stringify(x).slice(0, 300));
       if (x.servidores) return x;
     } catch (e) {
       log("ficha fallo " + ((e && e.code) || e));
@@ -166,7 +196,7 @@ async function fichaPorSlug(slug) {
 }
 
 export async function home() {
-  log("home v1.1.7");
+  log("home v1.1.8");
 
   let pool = [];
   try {
@@ -271,6 +301,7 @@ export async function resolve(ref) {
   const p = trocear(ref);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
   log("resolve " + p.tipo + " " + p.id);
+  await diag();
 
   let datos = null, lista = [];
 

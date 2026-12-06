@@ -72,18 +72,6 @@ async function crudo(url, hdrs) {
   }
 }
 
-async function diag() {
-  const casos = [
-    ["Q slug", BASE + "buscar.php?slug=pure-luck&app_version=" + VER],
-    ["R slug+q", BASE + "buscar.php?q=pure-luck&slug=pure-luck&app_version=" + VER],
-    ["S q-solo", BASE + "buscar.php?q=pure-luck&pagina=1&app_version=" + VER],
-  ];
-  for (const c of casos) {
-    const r = await crudo(c[1], { "User-Agent": UA });
-    log("diag " + c[0] + "=" + r.status + " len=" + r.t.length + " srv=" + (/servidor/i.test(r.t) ? 1 : 0) + " " + r.t.slice(0, 200).replace(/\s+/g, " "));
-  }
-}
-
 async function soloFetch(path) {
   const r = await kino.fetch(urlDe(path), { headers: cabeceras() });
   const t = await cuerpo(r);
@@ -165,9 +153,21 @@ async function buscar(path) {
   return (j.datos || []).map(item).filter(Boolean);
 }
 
+async function fichaPorSlug(slug) {
+  try {
+    const j = await soloFetch("buscar.php?slug=" + enc(slug));
+    const d = j.datos;
+    const x = Array.isArray(d) ? d[0] : d;
+    if (x) log("slug campos=" + Object.keys(x).join(",").slice(0, 160));
+    if (x && x.servidores) return x;
+  } catch (e) {
+    log("slug fallo " + ((e && e.code) || e));
+  }
+  return null;
+}
+
 export async function home() {
-  log("home v1.1.4");
-  await diag();
+  log("home v1.1.5");
 
   let pool = [];
   try {
@@ -274,21 +274,34 @@ export async function resolve(ref) {
   log("resolve " + p.tipo + " " + p.id);
 
   let datos = null, lista = [];
-  if (p.tipo === "e") {
-    const j = await api("series.php?slug=" + enc(p.id) + "&t=" + p.temp + "&e=" + p.ep, "servidores");
-    datos = j;
-    lista = descifrar(j && j.servidores);
-  } else {
-    const j = await api("movies.php?slug=" + enc(p.id), "servidores");
-    datos = j && (j.datos || j);
-    lista = descifrar(datos && datos.servidores);
+
+  if (p.tipo === "p") {
+    const f = await fichaPorSlug(p.id);
+    if (f) {
+      datos = f;
+      lista = descifrar(f.servidores);
+      log("por slug srv=" + lista.length);
+    }
   }
+
+  if (!lista.length) {
+    if (p.tipo === "e") {
+      const j = await api("series.php?slug=" + enc(p.id) + "&t=" + p.temp + "&e=" + p.ep, "servidores");
+      datos = j;
+      lista = descifrar(j && j.servidores);
+    } else {
+      const j = await api("movies.php?slug=" + enc(p.id), "servidores");
+      datos = j && (j.datos || j);
+      lista = descifrar(datos && datos.servidores);
+    }
+  }
+
   log("srv=" + lista.length);
   if (!lista.length) throw kino.error("unavailable", "sin servidores", {
     userMessage: "Este título no tiene servidores disponibles ahora mismo.",
   });
 
-  const dur = Math.round(Number(datos && datos.duracion || 0) * 60000);
+  const dur = Math.round(Number(datos && (datos.duracion || datos.runtime) || 0) * 60000);
 
   for (let i = 0; i < lista.length; i++) {
     const u = String(lista[i].url || lista[i].link || "");

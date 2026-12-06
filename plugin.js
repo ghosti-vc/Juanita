@@ -63,15 +63,6 @@ function limpiar(h) {
 
 const urlDe = (path) => BASE + path + (path.indexOf("?") >= 0 ? "&" : "?") + "app_version=" + VER;
 
-async function crudo(url, hdrs) {
-  try {
-    const r = await kino.fetch(url, { headers: hdrs });
-    return { status: r.status, t: await cuerpo(r) };
-  } catch (e) {
-    return { status: 0, t: String((e && e.code) || e) };
-  }
-}
-
 async function soloFetch(path) {
   const r = await kino.fetch(urlDe(path), { headers: cabeceras() });
   const t = await cuerpo(r);
@@ -155,19 +146,20 @@ async function buscar(path) {
 
 async function fichaPorSlug(slug) {
   try {
-    const j = await soloFetch("buscar.php?slug=" + enc(slug));
+    const j = await soloFetch("buscar.php?q=" + enc(slug) + "&pagina=1");
     const d = j.datos;
-    const x = Array.isArray(d) ? d[0] : d;
-    if (x) log("slug campos=" + Object.keys(x).join(",").slice(0, 160));
+    const arr = Array.isArray(d) ? d : d ? [d] : [];
+    const x = arr.find((o) => o && o.slug === slug) || arr[0];
+    if (x) log("campos=" + Object.keys(x).join(",").slice(0, 200) + " srv=" + (x.servidores ? 1 : 0));
     if (x && x.servidores) return x;
   } catch (e) {
-    log("slug fallo " + ((e && e.code) || e));
+    log("ficha fallo " + ((e && e.code) || e));
   }
   return null;
 }
 
 export async function home() {
-  log("home v1.1.5");
+  log("home v1.1.6");
 
   let pool = [];
   try {
@@ -280,7 +272,7 @@ export async function resolve(ref) {
     if (f) {
       datos = f;
       lista = descifrar(f.servidores);
-      log("por slug srv=" + lista.length);
+      log("por ficha srv=" + lista.length);
     }
   }
 

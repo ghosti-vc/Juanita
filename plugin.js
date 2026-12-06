@@ -391,13 +391,25 @@ async function servidoresDeEpisodio(p) {
   const n = Number(p.ep);
   const eps = await listaCaps(p.id, t);
   const cap = eps.filter((x) => Number(x.enum || x.e) === n)[0] || eps[n - 1] || null;
+
+  if (eps.length) log("eps0 keys=" + Object.keys(eps[0] || {}).join(","));
   if (cap) {
+    log("cap keys=" + Object.keys(cap).join(","));
     const lista = descifrar(cap.servidores);
     if (lista.length) return { datos: cap, lista };
   }
-  const j = await api("series.php?slug=" + enc(p.id) + "&t=" + t + "&e=" + p.ep);
-  const d = j.episodio || j.datos || j;
-  return { datos: d, lista: descifrar(d && d.servidores) };
+
+  const nombres = ["e", "ep", "episodio", "cap", "n"];
+  for (let i = 0; i < nombres.length; i++) {
+    try {
+      const j = await api("series.php?slug=" + enc(p.id) + "&t=" + t + "&" + nombres[i] + "=" + p.ep);
+      const d = j.episodio || j.datos || j;
+      const lista = descifrar(d && d.servidores);
+      log("var " + nombres[i] + " srv=" + lista.length + " top=" + Object.keys(j || {}).join(","));
+      if (lista.length) return { datos: d, lista };
+    } catch (e) { log("var " + nombres[i] + " fallo " + ((e && e.code) || e)); }
+  }
+  return { datos: cap, lista: [] };
 }
 
 export async function resolve(ref) {

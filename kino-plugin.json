@@ -1,7 +1,8 @@
 {
   "id": "pelisjuanita",
   "name": "Juanita",
-  "version": "1.8.1",
+  "color": "#B266FF",
+  "version": "1.8.2",
   "apiVersion": 9,
   "entry": "plugin.js",
   "description": "Películas y series de Pelisjuanita.",

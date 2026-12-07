@@ -1,13 +1,13 @@
 {
   "id": "pelisjuanita",
   "name": "Pelisjuanita",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "apiVersion": 9,
   "entry": "plugin.js",
   "description": "Películas y series de Pelisjuanita, con su catálogo y sus reproductores.",
   "author": "Ghosti-vc",
   "browser": true,
-  "hosts": ["pelisjuanita.com", "image.tmdb.org"],
+  "hosts": ["pelisjuanita.com", "image.tmdb.org", "embed69.org", "v2.sg.media-imdb.com", "sololatino.net"],
   "streamHosts": "any",
   "fetchHosts": "any",
   "capabilities": ["home", "search", "episodes", "resolve"]

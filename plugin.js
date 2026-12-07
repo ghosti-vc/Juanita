@@ -696,7 +696,6 @@ export async function resolve(ref) {
         .catch(() => null);
     }
 
-    // Los enlaces de vaquex se atacan en cuanto llegan, sin esperar turno.
     if (!vx.length) {
       vxPromesa.then((arr) => {
         for (const s of arr) {

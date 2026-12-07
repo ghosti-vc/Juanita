@@ -15,12 +15,14 @@ let sembrado = false;
 const CLAVE = "TuClaveSecretaSuperSeguraParaSer";
 const IV = "1234567890123456";
 
-// --- fuente extra ---
 const VX_EMBED = "https://embed69.org/f/";
 const VX_IMDB = "https://v2.sg.media-imdb.com/suggestion/t/";
 const VX_REF = "https://sololatino.net/";
 const VX_SALT = "6d07665b9850a0db";
-const VX_ORDEN = ["voe", "streamwish", "vidhide"];
+
+const T_ESPERA = 6000;
+const T_CAPTURA = 9000;
+const T_CACHE = 7200000;
 
 const GEN = {
   "acción": "accion", accion: "accion", aventura: "aventura", "animación": "animacion",
@@ -182,7 +184,7 @@ function descifrar(v) {
   return out;
 }
 
-// ---------- fuente vaquex ----------
+// ---------- vaquex ----------
 
 const vxLimpiar = (s) => String(s || "").replace(/\s+/g, " ").trim();
 
@@ -249,21 +251,11 @@ async function vaquexFuentes(datos, p) {
       } catch (e) {}
     }
   }
-
-  salida.sort((a, b) => {
-    const la = a.lang === "LAT" ? 0 : a.lang === "ESP" ? 1 : 2;
-    const lb = b.lang === "LAT" ? 0 : b.lang === "ESP" ? 1 : 2;
-    if (la !== lb) return la - lb;
-    const ia = VX_ORDEN.indexOf(String(a.server_name.split(" ")[1] || "").toLowerCase());
-    const ib = VX_ORDEN.indexOf(String(b.server_name.split(" ")[1] || "").toLowerCase());
-    return (ia < 0 ? 9 : ia) - (ib < 0 ? 9 : ib);
-  });
-
   log("vx srv=" + salida.length);
   return salida.slice(0, 9);
 }
 
-// ---------- resto ----------
+// ---------- catálogo ----------
 
 function secciones(j) {
   const out = [];
@@ -370,6 +362,8 @@ export async function details(ref) {
       current: i + 1 === 1,
     }));
   }
+
+  precargar(ref, out, p).catch(() => {});
   return out;
 }
 
@@ -425,6 +419,8 @@ export async function episodes(ref) {
     })),
   };
 }
+
+// ---------- reproducción ----------
 
 function armar(url, headers, dur, srv, alts) {
   const stream = { url, headers, label: srv };
@@ -570,9 +566,9 @@ async function servidoresDeEpisodio(p) {
 async function porCaptura(s, i) {
   const u = String(s.url || s.link || "");
   const h = origen(u);
-  log("captura " + nombre(s, i) + " " + h.replace(/^https?:\/\//, ""));
-  const { pg, media } = await capturar(u, 12000);
-  if (!media || !media.url) { log("sin media " + i); await marcar(h, false); return null; }
+  log("captura " + nombre(s, i));
+  const { pg, media } = await capturar(u, T_CAPTURA);
+  if (!media || !media.url) { await marcar(h, false); return null; }
   const headers = cabecerasDe(media, u);
   const ck = galletas(pg);
   if (ck) headers["Cookie"] = ck;
@@ -610,49 +606,77 @@ async function porHtml(s, i) {
   return { url, headers, label: nombre(s, i), i };
 }
 
+function cacheOk(o, solo) {
+  return o && o.url && Date.now() - o.t < T_CACHE && (solo == null || o.solo === solo);
+}
+
+async function leerCache(ck) {
+  const c = await get(ck);
+  if (!c) return null;
+  try { return JSON.parse(c); } catch (e) { return null; }
+}
+
+async function guardarCache(ck, r, dur, alts, solo) {
+  await set(ck, JSON.stringify({
+    t: Date.now(), url: r.url, headers: r.headers, dur: dur || 0, label: r.label, alts: alts || null, solo: solo ?? null,
+  }));
+}
+
+// Deja el enlace listo mientras el usuario está en la ficha.
+async function precargar(refBase, datos, p) {
+  const ck = "res:" + refBase;
+  const o = await leerCache(ck);
+  if (cacheOk(o, null)) return;
+
+  const vx = await vaquexFuentes(datos, p).catch(() => []);
+  for (const s of vx) {
+    const r = await porHtml(s, 0).catch(() => null);
+    if (!r) continue;
+    await guardarCache(ck, r, 0, null, null);
+    log("precarga " + r.label);
+    return;
+  }
+}
+
+// ---------- resolve ----------
+
 export async function resolve(ref) {
-  const crudo = String(ref);
-  const partes = crudo.split("~");
+  const partes = String(ref).split("~");
   const baseRef = partes[0];
   const solo = partes[1] != null ? Number(partes[1]) : null;
   const p = trocear(baseRef);
   if (!p.id) throw kino.error("not_found", "ref sin slug");
 
   const ck = "res:" + baseRef;
-  const guardado = await get(ck);
-  if (guardado) {
-    try {
-      const o = JSON.parse(guardado);
-      if (o && o.url && Date.now() - o.t < 1200000 && (solo == null || o.solo === solo)) {
-        log("cache " + o.label);
-        return armar(o.url, o.headers, o.dur, o.label, o.alts);
-      }
-    } catch (e) {}
+  const guardado = await leerCache(ck);
+  if (cacheOk(guardado, solo)) {
+    log("cache " + guardado.label);
+    return armar(guardado.url, guardado.headers, guardado.dur, guardado.label, guardado.alts);
   }
 
   log("resolve " + p.tipo + " " + p.id + (solo != null ? " srv=" + solo : ""));
 
+  // Vaquex arranca ya con el título del slug, sin esperar a la API.
+  const vxPromesa = vaquexFuentes({ nombre: tituloDe(p.id) }, p).catch(() => []);
+
   let datos = null, lista = [];
-  if (p.tipo === "e") {
-    const r = await servidoresDeEpisodio(p);
-    datos = r.datos;
-    lista = r.lista;
-  } else {
-    const j = await api("movies.php?slug=" + enc(p.id));
-    datos = j.datos || j;
-    lista = descifrar(datos && datos.servidores);
-  }
+  try {
+    if (p.tipo === "e") {
+      const r = await servidoresDeEpisodio(p);
+      datos = r.datos;
+      lista = r.lista;
+    } else {
+      const j = await api("movies.php?slug=" + enc(p.id));
+      datos = j.datos || j;
+      lista = descifrar(datos && datos.servidores);
+    }
+  } catch (e) { log("api fallo " + ((e && e.code) || e)); }
   log("srv=" + lista.length);
 
-  const vxPromesa = vaquexFuentes(datos, p).catch(() => []);
-  let vx = [];
-
   if (!lista.length) {
-    vx = await vxPromesa;
-    lista = vx.slice();
-    log("srv tras vaquex=" + lista.length);
+    lista = (await vxPromesa).slice();
+    log("srv vx=" + lista.length);
   }
-
   if (!lista.length) throw kino.error("unavailable", "sin servidores", {
     userMessage: "Este título no tiene servidores disponibles ahora mismo.",
   });
@@ -664,60 +688,43 @@ export async function resolve(ref) {
     if (/\.(m3u8|mp4)(\?|$)/i.test(u)) {
       log("directo " + nombre(lista[i], i));
       const st = armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i), null);
-      await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label, alts: null, solo }));
+      await guardarCache(ck, { url: u, headers: st.headers, label: st.label }, dur, null, solo);
       return st;
     }
   }
 
   if (solo == null) lista = await ordenar(lista);
-
   const alts = lista.map((s, i) => ({ label: nombre(s, i), ref: baseRef + "~" + i })).slice(0, 8);
 
   let ganador = null;
-  let viva = false;
 
   if (solo != null) {
     const s = lista[solo];
     if (!s) throw kino.error("unavailable", "servidor fuera de lista");
-    const r = (s.vx ? await porHtml(s, solo) : await porCaptura(s, solo)).catch(() => null);
-    if (!r) throw kino.error("unavailable", "sin enlace");
-    ganador = r;
+    ganador = (s.vx ? await porHtml(s, solo) : await porCaptura(s, solo)).catch(() => null);
+    ganador = await ganador;
   } else {
-    viva = true;
-    const primero = lista[0];
-    (primero.vx ? porHtml(primero, 0) : porCaptura(primero, 0))
-      .then((v) => { if (v && !ganador) ganador = v; })
-      .catch(() => null)
-      .then(() => { viva = false; });
-
-    for (let i = 1; i < Math.min(lista.length, 5); i++) {
-      porHtml(lista[i], i)
-        .then((v) => { if (v && !ganador) ganador = v; })
-        .catch(() => null);
+    // Fase 1: solo extracción HTML, en paralelo. Sin navegador.
+    for (let i = 0; i < Math.min(lista.length, 6); i++) {
+      porHtml(lista[i], i).then((v) => { if (v && !ganador) ganador = v; }).catch(() => null);
     }
+    vxPromesa.then((arr) => {
+      for (const s of arr) {
+        if (lista.indexOf(s) >= 0) continue;
+        const idx = lista.length + 1 + arr.indexOf(s);
+        porHtml(s, idx).then((v) => { if (v && !ganador) ganador = v; }).catch(() => null);
+      }
+    });
 
-    if (!vx.length) {
-      vxPromesa.then((arr) => {
-        for (const s of arr) {
-          const idx = lista.length + vx.length;
-          vx.push(s);
-          porHtml(s, idx)
-            .then((v) => { if (v && !ganador) ganador = v; })
-            .catch(() => null);
-        }
-      });
-    }
+    const fin = Date.now() + T_ESPERA;
+    while (!ganador && Date.now() < fin) await kino.sleep(150);
 
-    const fin = Date.now() + 12000;
-    while (!ganador && Date.now() < fin) await kino.sleep(200);
-
-    while (viva) await kino.sleep(200);
-
+    // Fase 2: solo si nada salió, captura de navegador.
     if (!ganador) {
-      for (let i = 1; i < Math.min(lista.length, 4) && !ganador; i++) {
+      for (let i = 0; i < Math.min(lista.length, 3) && !ganador; i++) {
         const s = lista[i];
-        const r = (s.vx ? await porHtml(s, i) : await porCaptura(s, i)).catch(() => null);
-        if (r) ganador = r;
+        if (s.vx) continue;
+        ganador = await porCaptura(s, i).catch(() => null);
       }
     }
   }
@@ -729,6 +736,6 @@ export async function resolve(ref) {
   log("elegido " + ganador.label + " srv=" + ganador.i);
   const otras = alts.filter((a) => a.ref !== baseRef + "~" + ganador.i);
   const st = armar(ganador.url, ganador.headers, dur, ganador.label, otras);
-  await set(ck, JSON.stringify({ t: Date.now(), url: st.url, headers: st.headers, dur, label: st.label, alts: otras, solo }));
+  await guardarCache(ck, ganador, dur, otras, solo);
   return st;
 }

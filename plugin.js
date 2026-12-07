@@ -24,6 +24,19 @@ const T_ESPERA = 6000;
 const T_CAPTURA = 9000;
 const T_CACHE = 7200000;
 
+const PESOS = [
+  [/voe\.|voev\.|voe-sx/, 0],
+  [/seriesplayer/, 1],
+  [/streamwish|hglink|awish|wishfast|embedwish/, 2],
+  [/superplayer/, 3],
+  [/morencius/, 4],
+  [/dr0pstream/, 5],
+  [/callistanise/, 6],
+  [/vimeus|waaw|netu|dood|filemoon|vidhide|streamtape/, 20],
+];
+
+const EXIGE_CAPTURA = /vimeus|waaw|netu|dood|filemoon|vidhide|streamtape/i;
+
 const GEN = {
   "acción": "accion", accion: "accion", aventura: "aventura", "animación": "animacion",
   anime: "anime", comedia: "comedia", crimen: "crimen", documental: "documental", drama: "drama",
@@ -31,8 +44,6 @@ const GEN = {
   infantil: "infantil", misterio: "misterio", "música": "musica", romance: "romance",
   suspense: "suspense", terror: "terror", western: "western",
 };
-
-const PREF = ["voe.", "seriesplayer.", "superplayer.", "dr0pstream.", "morencius.", "streamwish.", "callistanise."];
 
 function log(m) { try { kino.log(m); } catch (x) {} }
 
@@ -186,27 +197,53 @@ function descifrar(v) {
 
 // ---------- vaquex ----------
 
-const vxLimpiar = (s) => String(s || "").replace(/\s+/g, " ").trim();
+const vxNorm = (s) => String(s || "")
+  .toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .replace(/[^\w\s]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim();
 
-async function vxImdb(titulo, anio, serie) {
-  const q = enc(String(titulo).replace(/[^\w\s]/g, "").slice(0, 60));
+async function vxSugerencias(consulta) {
+  const q = enc(String(consulta).slice(0, 60));
   const r = await kino.fetch(VX_IMDB + q + ".json", { headers: { "User-Agent": UA } });
-  if (r.status !== 200) return null;
-  let d;
-  try { d = JSON.parse(await cuerpo(r)); } catch (e) { return null; }
+  if (r.status !== 200) return [];
+  try {
+    const d = JSON.parse(await cuerpo(r));
+    return (d && d.d) || [];
+  } catch (e) { return []; }
+}
 
-  const meta = String(anio || "").slice(0, 4);
-  let mejor = null, puntos = -1;
-  for (const c of (d && d.d) || []) {
-    if (!c.id || !/^tt\d+$/.test(c.id)) continue;
-    let p = 0;
-    if (meta && String(c.y) === meta) p += 3;
-    if (serie && /series/i.test(c.qid || "")) p += 2;
-    if (!serie && /movie/i.test(c.qid || "")) p += 2;
-    if (vxLimpiar(c.l).toLowerCase() === String(titulo).toLowerCase()) p += 4;
-    if (p > puntos) { puntos = p; mejor = c; }
+async function vxCandidatos(titulo, anio, serie) {
+  const base = vxNorm(titulo);
+  if (!base) return [];
+
+  const consultas = [titulo];
+  if (anio) consultas.push(titulo + " " + anio);
+  if (base.split(" ").length > 3) consultas.push(base.split(" ").slice(0, 4).join(" "));
+
+  const vistos = new Map();
+  for (const c of consultas) {
+    for (const s of await vxSugerencias(c)) {
+      if (!s.id || !/^tt\d+$/.test(s.id)) continue;
+      let p = vistos.get(s.id) || 0;
+      const n = vxNorm(s.l);
+      if (n === base) p += 6;
+      else if (n.indexOf(base) === 0 || base.indexOf(n) === 0) p += 3;
+      if (anio && String(s.y) === String(anio)) p += 4;
+      else if (anio && s.y && Math.abs(Number(s.y) - Number(anio)) <= 1) p += 1;
+      if (serie && /series/i.test(s.qid || "")) p += 2;
+      if (!serie && /movie/i.test(s.qid || "")) p += 2;
+      if (Number(s.rank) > 0) p += Math.min(3, Math.floor(300000 / Number(s.rank)));
+      vistos.set(s.id, p);
+    }
   }
-  return mejor && puntos >= 2 ? mejor.id : null;
+
+  return [...vistos.entries()]
+    .map(([id, puntos]) => ({ id, puntos }))
+    .filter((c) => c.puntos >= 4)
+    .sort((a, b) => b.puntos - a.puntos)
+    .slice(0, 5);
 }
 
 async function vxDescifrar(b64, clave) {
@@ -216,29 +253,20 @@ async function vxDescifrar(b64, clave) {
   return new TextDecoder().decode(claro).replace(/`/g, "").trim();
 }
 
-async function vaquexFuentes(datos, p) {
-  const titulo = String(pick(datos, "nombre", "titulo", "title") || "").trim();
-  if (!titulo) return [];
-  const anio = String(pick(datos, "año", "anio", "year") || "").slice(0, 4);
-  const serie = p.tipo !== "p";
-
-  const tt = await vxImdb(titulo, anio, serie);
-  if (!tt) { log("vx sin id"); return []; }
-  const obj = p.tipo === "e" ? tt + "-" + (p.temp || 1) + "x" + String(p.ep).padStart(2, "0") : tt;
-
-  const r = await kino.fetch(VX_EMBED + obj, {
+async function vxDeId(objetivo) {
+  const r = await kino.fetch(VX_EMBED + objetivo, {
     headers: { "User-Agent": UA, Referer: VX_REF, Accept: "text/html,*/*" },
   });
-  if (r.status !== 200) { log("vx embed " + r.status); return []; }
+  if (r.status !== 200) return null;
   const html = await cuerpo(r);
 
   const ch = (/LINK_CHALLENGE\s*=\s*'([0-9a-f]+)'/i.exec(html) || [])[1];
   const dl = (/let dataLink = (\[.*?\]);/s.exec(html) || [])[1];
-  if (!ch || !dl) return [];
+  if (!ch || !dl) return null;
 
   const clave = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ch + VX_SALT)));
   let datosEmb;
-  try { datosEmb = JSON.parse(dl); } catch (e) { return []; }
+  try { datosEmb = JSON.parse(dl); } catch (e) { return null; }
 
   const salida = [];
   for (const idioma of datosEmb) {
@@ -251,8 +279,36 @@ async function vaquexFuentes(datos, p) {
       } catch (e) {}
     }
   }
-  log("vx srv=" + salida.length);
-  return salida.slice(0, 9);
+  return salida.length ? salida.slice(0, 9) : null;
+}
+
+async function vaquexFuentes(datos, p) {
+  const titulo = String(pick(datos, "nombre", "titulo", "title") || "").trim();
+  if (!titulo) return [];
+  const anio = String(pick(datos, "año", "anio", "year") || "").slice(0, 4);
+  const serie = p.tipo !== "p";
+
+  const directo = String(pick(datos, "imdb_id", "imdb", "imdbid") || "").trim();
+  const cacheId = "tt:" + p.id;
+  const guardado = directo || ((await get(cacheId)) || "");
+  const sufijo = p.tipo === "e" ? "-" + (p.temp || 1) + "x" + String(p.ep).padStart(2, "0") : "";
+
+  if (/^tt\d+$/.test(guardado)) {
+    const r = await vxDeId(guardado + sufijo);
+    if (r) { log("vx cache " + guardado); return r; }
+  }
+
+  const cands = await vxCandidatos(titulo, anio, serie);
+  log("vx cands=" + cands.length);
+
+  for (const c of cands) {
+    const r = await vxDeId(c.id + sufijo);
+    if (!r) { log("vx descartado " + c.id + " p=" + c.puntos); continue; }
+    await set(cacheId, c.id);
+    log("vx ok " + c.id + " p=" + c.puntos);
+    return r;
+  }
+  return [];
 }
 
 // ---------- catálogo ----------
@@ -540,17 +596,21 @@ async function marcar(host, ok) {
 
 async function ordenar(lista) {
   const m = await malos();
+  const vistos = new Set();
+  const limpia = [];
+  for (const s of lista) {
+    const u = String(s.url || s.link || "");
+    if (!u || vistos.has(u)) continue;
+    vistos.add(u);
+    limpia.push(s);
+  }
   const peso = (s) => {
     const u = String(s.url || s.link || "");
-    let n = 50;
-    for (let i = 0; i < PREF.length; i++) if (u.indexOf(PREF[i]) >= 0) { n = i; break; }
-    if (s.vx) n = 20;
-    if (/vimeus\.net/.test(u)) n = 90;
-    if (/waaw\.to|netu/.test(u)) n = 80;
-    if (/doodstream|dood\./.test(u)) n = 70;
-    return n + (m[origen(u)] || 0) * 15;
+    let n = 10;
+    for (const [re, p] of PESOS) if (re.test(u)) { n = p; break; }
+    return n * 100 + (m[origen(u)] || 0) * 15;
   };
-  return lista.slice().sort((a, b) => peso(a) - peso(b));
+  return limpia.sort((a, b) => peso(a) - peso(b));
 }
 
 async function servidoresDeEpisodio(p) {
@@ -590,9 +650,10 @@ async function porCaptura(s, i) {
 async function porHtml(s, i) {
   const u = String(s.url || s.link || "");
   if (!/^https?:/i.test(u)) return null;
+  const ref = s.vx ? VX_REF : SITIO + "tv/";
   let html = "";
   try {
-    const r = await kino.fetch(u, { headers: { "User-Agent": UA, Referer: VX_REF, Accept: "text/html,*/*" } });
+    const r = await kino.fetch(u, { headers: { "User-Agent": UA, Referer: ref, Accept: "text/html,*/*" } });
     html = await cuerpo(r);
   } catch (e) { return null; }
   if (!html) return null;
@@ -622,7 +683,6 @@ async function guardarCache(ck, r, dur, alts, solo) {
   }));
 }
 
-// Deja el enlace listo mientras el usuario está en la ficha.
 async function precargar(refBase, datos, p) {
   const ck = "res:" + refBase;
   const o = await leerCache(ck);
@@ -636,6 +696,13 @@ async function precargar(refBase, datos, p) {
     log("precarga " + r.label);
     return;
   }
+}
+
+function lanzar(s, i, ganadorRef) {
+  const u = String(s.url || s.link || "");
+  if (EXIGE_CAPTURA.test(u)) return false;
+  porHtml(s, i).then((v) => { if (v && !ganadorRef.v) ganadorRef.v = v; }).catch(() => null);
+  return true;
 }
 
 // ---------- resolve ----------
@@ -656,86 +723,73 @@ export async function resolve(ref) {
 
   log("resolve " + p.tipo + " " + p.id + (solo != null ? " srv=" + solo : ""));
 
-  // Vaquex arranca ya con el título del slug, sin esperar a la API.
+  // Las dos fuentes arrancan a la vez.
   const vxPromesa = vaquexFuentes({ nombre: tituloDe(p.id) }, p).catch(() => []);
-
-  let datos = null, lista = [];
-  try {
-    if (p.tipo === "e") {
-      const r = await servidoresDeEpisodio(p);
-      datos = r.datos;
-      lista = r.lista;
-    } else {
+  const pjPromesa = (async () => {
+    try {
+      if (p.tipo === "e") return (await servidoresDeEpisodio(p)).lista;
       const j = await api("movies.php?slug=" + enc(p.id));
-      datos = j.datos || j;
-      lista = descifrar(datos && datos.servidores);
-    }
-  } catch (e) { log("api fallo " + ((e && e.code) || e)); }
-  log("srv=" + lista.length);
+      return descifrar((j.datos || j).servidores);
+    } catch (e) { log("api fallo " + ((e && e.code) || e)); return []; }
+  })();
 
-  if (!lista.length) {
-    lista = (await vxPromesa).slice();
-    log("srv vx=" + lista.length);
-  }
+  const [pj, vx] = await Promise.all([pjPromesa, vxPromesa]);
+  const lista = await ordenar(pj.concat(vx));
+  log("srv pj=" + pj.length + " vx=" + vx.length + " total=" + lista.length);
+
   if (!lista.length) throw kino.error("unavailable", "sin servidores", {
     userMessage: "Este título no tiene servidores disponibles ahora mismo.",
   });
-
-  const dur = Math.round(Number(datos && (datos.duracion || datos.runtime) || 0) * 60000);
 
   for (let i = 0; i < lista.length; i++) {
     const u = String(lista[i].url || lista[i].link || "");
     if (/\.(m3u8|mp4)(\?|$)/i.test(u)) {
       log("directo " + nombre(lista[i], i));
-      const st = armar(u, { "User-Agent": UA }, dur, nombre(lista[i], i), null);
-      await guardarCache(ck, { url: u, headers: st.headers, label: st.label }, dur, null, solo);
+      const st = armar(u, { "User-Agent": UA }, 0, nombre(lista[i], i), null);
+      await guardarCache(ck, { url: u, headers: st.headers, label: st.label }, 0, null, solo);
       return st;
     }
   }
 
-  if (solo == null) lista = await ordenar(lista);
   const alts = lista.map((s, i) => ({ label: nombre(s, i), ref: baseRef + "~" + i })).slice(0, 8);
-
-  let ganador = null;
 
   if (solo != null) {
     const s = lista[solo];
     if (!s) throw kino.error("unavailable", "servidor fuera de lista");
-    ganador = (s.vx ? await porHtml(s, solo) : await porCaptura(s, solo)).catch(() => null);
-    ganador = await ganador;
-  } else {
-    // Fase 1: solo extracción HTML, en paralelo. Sin navegador.
-    for (let i = 0; i < Math.min(lista.length, 6); i++) {
-      porHtml(lista[i], i).then((v) => { if (v && !ganador) ganador = v; }).catch(() => null);
-    }
-    vxPromesa.then((arr) => {
-      for (const s of arr) {
-        if (lista.indexOf(s) >= 0) continue;
-        const idx = lista.length + 1 + arr.indexOf(s);
-        porHtml(s, idx).then((v) => { if (v && !ganador) ganador = v; }).catch(() => null);
-      }
-    });
+    const r = EXIGE_CAPTURA.test(s.url || s.link || "")
+      ? await porCaptura(s, solo).catch(() => null)
+      : await porHtml(s, solo).catch(() => null);
+    if (!r) throw kino.error("unavailable", "sin enlace");
+    return armar(r.url, r.headers, 0, r.label, null);
+  }
 
-    const fin = Date.now() + T_ESPERA;
-    while (!ganador && Date.now() < fin) await kino.sleep(150);
+  // Fase 1: todo lo que no exige captura, a la vez y por prioridad.
+  const ganadorRef = { v: null };
+  const cola = [];
+  for (let i = 0; i < lista.length; i++) {
+    if (!lanzar(lista[i], i, ganadorRef)) cola.push(i);
+  }
 
-    // Fase 2: solo si nada salió, captura de navegador.
-    if (!ganador) {
-      for (let i = 0; i < Math.min(lista.length, 3) && !ganador; i++) {
-        const s = lista[i];
-        if (s.vx) continue;
-        ganador = await porCaptura(s, i).catch(() => null);
-      }
+  const fin = Date.now() + T_ESPERA;
+  while (!ganadorRef.v && Date.now() < fin) await kino.sleep(100);
+
+  // Fase 2: solo si nadie entregó.
+  if (!ganadorRef.v) {
+    for (const i of cola.slice(0, 3)) {
+      if (ganadorRef.v) break;
+      const r = await porCaptura(lista[i], i).catch(() => null);
+      if (r) ganadorRef.v = r;
     }
   }
 
+  const ganador = ganadorRef.v;
   if (!ganador) throw kino.error("unavailable", "sin enlace", {
     userMessage: "Los servidores de este título no dieron enlace; prueba otro momento.",
   });
 
   log("elegido " + ganador.label + " srv=" + ganador.i);
   const otras = alts.filter((a) => a.ref !== baseRef + "~" + ganador.i);
-  const st = armar(ganador.url, ganador.headers, dur, ganador.label, otras);
-  await guardarCache(ck, ganador, dur, otras, solo);
+  const st = armar(ganador.url, ganador.headers, 0, ganador.label, otras);
+  await guardarCache(ck, ganador, 0, otras, solo);
   return st;
 }
